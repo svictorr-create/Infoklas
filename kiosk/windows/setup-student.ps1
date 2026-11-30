@@ -46,7 +46,16 @@ if (-not (Test-Path $KioskExe)) { Write-Host "   Увага: не знайден
 # ---------- 2. Обліковий запис учня ----------
 Write-Host "== 2. Обліковий запис учня: $Student" -ForegroundColor Cyan
 if ($StudentPassword) { $pw = ConvertTo-SecureString $StudentPassword -AsPlainText -Force }
-else { $pw = Read-Host "Пароль для '$Student' (знатиме лише вчитель)" -AsSecureString }
+else {
+  $plain = { param($s) [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
+  while ($true) {
+    $pw = Read-Host "Пароль для '$Student' (знатиме лише вчитель)" -AsSecureString
+    if (-not (& $plain $pw)) { Write-Host "   Пароль не може бути порожнім." -ForegroundColor Yellow; continue }
+    $pw2 = Read-Host "Ще раз" -AsSecureString
+    if ((& $plain $pw) -ceq (& $plain $pw2)) { break }
+    Write-Host "   Паролі не збігаються — спробуйте ще раз." -ForegroundColor Yellow
+  }
+}
 if (-not (Get-LocalUser -Name $Student -ErrorAction SilentlyContinue)) {
   New-LocalUser -Name $Student -Password $pw -FullName "Учень" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
 } else {

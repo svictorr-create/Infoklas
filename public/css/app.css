@@ -382,3 +382,5 @@ pre.cmd { background: #1d2433; color: #e9ecf3; padding: 10px 12px; border-radius
 .ai-svc { margin-top: 6px; }
 .ai-btn.ai-deny { border-color: #e7a3a3; } .ai-btn.ai-allow { border-color: #9fd7ad; } .ai-btn.ai-help { border-color: #e9cf7c; }
 .ai-opt { display: block; width: 100%; text-align: left; margin: 6px 0; white-space: normal; }
+
+.pw-modes { display: grid; gap: 6px; margin: 6px 0; max-width: 560px; }

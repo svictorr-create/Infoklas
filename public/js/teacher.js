@@ -988,8 +988,13 @@ async function devicesPage() {
         <li><b>Адреса сервера для учнівських ПК:</b>
           <input id="korigin" list="korigins" value="${esc(origins[0] || location.origin)}"><datalist id="korigins">${origins.map(o => `<option value="${esc(o)}">`).join('')}</datalist>
           ${isLocal ? '<div class="hint">Ви відкрили систему як localhost — учнівським ПК потрібна мережева адреса сервера (запропоновано автоматично).</div>' : ''}</li>
-        <li><b>Пароль облікового запису <code>uchen</code></b> — однаковий для всіх ПК (знатимете лише ви):
-          <input id="kpw" type="text" autocomplete="off" placeholder="порожньо — скрипт спитає на кожному ПК">
+        <li><b>Пароль облікового запису <code>uchen</code></b> (знатимете лише ви):
+          <div class="pw-modes">
+            <label class="switch"><input type="radio" name="kpwm" value="same" checked> Однаковий для всіх ПК — вказую зараз:</label>
+            <input id="kpw" type="text" autocomplete="off" placeholder="пароль для uchen">
+            <label class="switch"><input type="radio" name="kpwm" value="manual"> Вводити вручну на кожному ПК (скрипт попросить пароль двічі)</label>
+          </div>
+          <div class="hint">Однаковий пароль не записується у файл і посилання: сервер передає його скрипту, лише поки діє ключ (8 год), потім забуває.</div>
           <label class="switch"><input type="checkbox" id="kauto"> після ввімкнення ПК одразу входить в <code>uchen</code> (автовхід)</label></li>
         <li><button class="btn primary" id="kgen" ${KI.installer && KI.setup_script ? '' : 'disabled'}>🔑 Створити файл встановлення (діє 8 год)</button>
           ${KI.setup_script ? '' : '<div class="warn-text">На сервері немає kiosk/windows/setup-student.ps1 — оновіть сервер.</div>'}</li>
@@ -1026,15 +1031,17 @@ async function devicesPage() {
     const fd = new FormData(); fd.append('file', f);
     await api('/kiosk-installer', { body: fd }); toast('Інсталятор збережено на сервері'); render();
   };
+  $$('input[name=kpwm]').forEach(r => r.onchange = () => { $('#kpw').disabled = $('input[name=kpwm]:checked').value !== 'same'; });
   $('#kgen').onclick = async () => {
     const origin = $('#korigin').value.trim().replace(/\/+$/, '');
-    const pw = $('#kpw').value;
+    const pwMode = $('input[name=kpwm]:checked').value;
+    const pw = pwMode === 'same' ? $('#kpw').value : '';
     if (!/^https?:\/\/[^/]+$/.test(origin)) return toast('Вкажіть адресу сервера, напр. http://192.168.1.10:3000', 'err');
+    if (pwMode === 'same' && !pw) { $('#kpw').focus(); return toast('Вкажіть пароль для uchen або оберіть «Вводити вручну на кожному ПК»', 'err'); }
     if (/["\r\n]/.test(pw)) return toast('Пароль не може містити лапки "', 'err');
     const auto = $('#kauto').checked;
-    const t = await api('/enroll-tokens', { body: { hours: 8, autologin: auto } });
-    const psq = s => s.replace(/'/g, "''");
-    const args = [pw ? `-StudentPassword '${psq(pw)}'` : '', auto ? '-AutoLogin' : ''].filter(Boolean).join(' ');
+    const t = await api('/enroll-tokens', { body: { hours: 8, autologin: auto, pw_mode: pwMode, student_password: pw } });
+    const args = auto ? '-AutoLogin' : '';
     const ps = `$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $f=Join-Path $env:TEMP 'infoklas-install.ps1'; Invoke-WebRequest -UseBasicParsing '${origin}/kiosk/install.ps1?t=${t.token}' -OutFile $f; & $f ${args}`.trim();
     const bat = ['@echo off',
       'rem InfoKlas - install kiosk on a student PC (Windows 10/11).',
@@ -1056,16 +1063,17 @@ async function devicesPage() {
       <p class="ok-text">✓ Файл <b>install-kiosk.bat</b> завантажено. Ключ діє до ${fmtDate(t.expires_at, true)}.</p>
       <div class="short-link"><div>🔗 <b>Без флешки:</b> на учнівському ПК відкрийте в браузері</div>
         <code class="big-link">${esc(origin)}/k/${t.code}</code>
-        <div class="hint">— скачається той самий install-kiosk.bat (пароль <code>uchen</code> скрипт спитає на ПК). Браузер може попередити про тип файлу — «Зберегти»/«Залишити».</div></div>
+        <div class="hint">— скачається той самий install-kiosk.bat. Браузер може попередити про тип файлу — «Зберегти»/«Залишити».</div></div>
+      <p>${t.pw_mode === 'same' ? '🔑 Пароль <code>uchen</code>: <b>однаковий для всіх ПК</b> — скрипт візьме його з сервера сам (поки діє ключ).' : '⌨️ Пароль <code>uchen</code>: <b>вручну</b> — скрипт попросить ввести його двічі на кожному ПК.'}</p>
       <button class="btn" id="kagain">⬇ Завантажити ще раз</button>
       <h4>На кожному учнівському ПК</h4>
       <ol><li>Завантажте <b>install-kiosk.bat</b> за посиланням вище (або скопіюйте з флешки).</li>
         <li>Правою кнопкою → <b>«Запуск від імені адміністратора»</b> (якщо Windows попередить — «Докладніше» → «Усе одно запустити»).</li>
-        <li>Підтвердіть <b>номер ПК</b> (Enter — номер з імені комп'ютера) і зачекайте 2–3 хв до напису «ГОТОВО».</li>
+        <li>Підтвердіть <b>номер ПК</b> (Enter — номер з імені комп'ютера)${t.pw_mode === 'same' ? '' : ', введіть <b>пароль uchen</b> двічі'} і зачекайте 2–3 хв до напису «ГОТОВО».</li>
         <li>Перезавантажте ПК — він з'явиться в таблиці нижче.</li></ol>
       <details><summary>Або команда для PowerShell (від імені адміністратора)</summary>
         <pre class="cmd">Set-ExecutionPolicy -Scope Process Bypass -Force; ${esc(ps)}</pre></details>
-      ${pw ? '<p class="hint">⚠️ У файлі записано пароль облікового запису uchen — після встановлення видаліть файл з флешки.</p>' : ''}</div>`;
+      </div>`;
     $('#kagain').onclick = save;
   };
   const gen = async kind => {

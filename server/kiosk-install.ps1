@@ -19,6 +19,7 @@ $ProgressPreference = "SilentlyContinue"   # без цього Invoke-WebRequest
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Server = "__SERVER__"
 $Token = "__TOKEN__"
+$PwB64 = "__PWB64__"     # однаковий пароль uchen для всіх ПК (якщо вчитель його вказав); інакше — питаємо тут
 $Student = "uchen"
 
 function Fail($msg) { Write-Host ""; Write-Host "ПОМИЛКА: $msg" -ForegroundColor Red; exit 1 }
@@ -44,6 +45,23 @@ if ($Pc -le 0) {
 }
 if ($Pc -le 0 -or $Pc -gt 99) { Fail "невірний номер ПК." }
 Write-Host "== Номер ПК: $Pc" -ForegroundColor Cyan
+
+# ---------- Пароль облікового запису uchen ----------
+if (-not $StudentPassword -and $PwB64) {
+  $StudentPassword = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($PwB64))
+  Write-Host "== Пароль '$Student': однаковий для всіх ПК (вказав вчитель)" -ForegroundColor Cyan
+}
+if (-not $StudentPassword) {
+  Write-Host "== Пароль облікового запису '$Student' для цього ПК (знатиме лише вчитель)" -ForegroundColor Cyan
+  $plain = { param($s) [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
+  while ($true) {
+    $p1 = & $plain (Read-Host "   Пароль" -AsSecureString)
+    if (-not $p1) { Write-Host "   Пароль не може бути порожнім." -ForegroundColor Yellow; continue }
+    $p2 = & $plain (Read-Host "   Ще раз" -AsSecureString)
+    if ($p1 -ceq $p2) { $StudentPassword = $p1; break }
+    Write-Host "   Паролі не збігаються — спробуйте ще раз." -ForegroundColor Yellow
+  }
+}
 
 # ---------- Завантаження з сервера ----------
 $tmp = Join-Path $env:TEMP "infoklas-install"

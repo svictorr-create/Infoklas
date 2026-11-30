@@ -1179,14 +1179,23 @@ app.post('/api/enroll-tokens', auth, teacher, h(req => {
   // короткий код для посилання /k/КОД (без схожих символів 0/O, 1/I)
   const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code; do { code = Array.from({ length: 6 }, () => ABC[crypto.randomInt(ABC.length)]).join(''); } while (get('SELECT 1 FROM enroll_tokens WHERE code=?', code));
-  run('INSERT INTO enroll_tokens(token,expires_at,code,autologin) VALUES(?,?,?,?)', token, expires_at, code, req.body.autologin ? 1 : 0);
-  return { token, code, expires_at };
+  // Пароль uchen: «same» — однаковий для всіх ПК (вчитель вказує зараз, сервер підставляє його в скрипт,
+  // поки діє ключ); «manual» — скрипт питає пароль на кожному ПК
+  const pw = req.body.pw_mode === 'same' ? String(req.body.student_password || '') : '';
+  if (req.body.pw_mode === 'same' && !pw) bad('Вкажіть пароль для облікового запису uchen');
+  if (/["\r\n]/.test(pw)) bad('Пароль не може містити лапки " і переноси рядка');
+  run('INSERT INTO enroll_tokens(token,expires_at,code,autologin,student_pw) VALUES(?,?,?,?,?)', token, expires_at, code, req.body.autologin ? 1 : 0, pw || null);
+  return { token, code, expires_at, pw_mode: pw ? 'same' : 'manual' };
 }));
-app.delete('/api/enroll-tokens/:token', auth, teacher, h(req => { run('UPDATE enroll_tokens SET revoked=1 WHERE token=?', req.params.token); return { ok: true }; }));
+app.delete('/api/enroll-tokens/:token', auth, teacher, h(req => { run('UPDATE enroll_tokens SET revoked=1, student_pw=NULL WHERE token=?', req.params.token); return { ok: true }; }));
+// Пароль uchen не зберігається довше, ніж діє ключ встановлення
+const forgetOldEnrollPasswords = () => run('UPDATE enroll_tokens SET student_pw=NULL WHERE student_pw IS NOT NULL AND (revoked=1 OR expires_at<?)', new Date().toISOString());
+forgetOldEnrollPasswords(); setInterval(forgetOldEnrollPasswords, 10 * 60000).unref();
 
 // Публічні адреси для учнівських ПК — лише з дійсним ключем встановлення
 function serverOrigin(req) { return `${req.protocol}://${req.get('host')}`; }
-// Коротке посилання для учнівського ПК: http://сервер/k/КОД -> install-kiosk.bat (без пароля: скрипт спитає його на ПК)
+// Коротке посилання для учнівського ПК: http://сервер/k/КОД -> install-kiosk.bat (пароля у файлі немає:
+// однаковий пароль сервер підставляє в скрипт, поки діє ключ; інакше скрипт питає його на ПК)
 function makeInstallBat(origin, token, args) {
   const ps = `$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $f=Join-Path $env:TEMP 'infoklas-install.ps1'; Invoke-WebRequest -UseBasicParsing '${origin}/kiosk/install.ps1?t=${token}' -OutFile $f; & $f ${args}`.trim();
   return ['@echo off',
@@ -1207,8 +1216,10 @@ app.get('/k/:code', (req, res) => {
 });
 app.get('/kiosk/install.ps1', (req, res) => {
   if (!validEnrollToken(req.query.t)) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
+  const t = get('SELECT student_pw FROM enroll_tokens WHERE token=?', String(req.query.t));
   const tpl = fs.readFileSync(path.join(__dirname, 'kiosk-install.ps1'), 'utf8')
-    .replace('__SERVER__', serverOrigin(req)).replace('__TOKEN__', String(req.query.t).replace(/[^\w-]/g, ''));
+    .replace('__SERVER__', serverOrigin(req)).replace('__TOKEN__', String(req.query.t).replace(/[^\w-]/g, ''))
+    .replace('__PWB64__', t?.student_pw ? Buffer.from(t.student_pw, 'utf8').toString('base64') : '');
   res.type('text/plain; charset=utf-8').send('﻿' + tpl.replace(/\r?\n/g, '\r\n')); // BOM — щоб Windows PowerShell 5.1 правильно читав кирилицю
 });
 app.get('/kiosk/setup.exe', (req, res) => {

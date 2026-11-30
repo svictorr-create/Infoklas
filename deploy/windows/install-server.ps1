@@ -33,6 +33,8 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 }
 $Src = if ($Source) { Resolve-Path $Source } else { Resolve-Path (Join-Path $PSScriptRoot "..\..") }
 $RepoZip = "https://codeload.github.com/svictorr-create/Infoklas/zip/refs/heads/main"
+# Скрипт запущено окремо (скачано одним рядком, без ZIP) — встановлюємо з GitHub
+$HasSrc = Test-Path (Join-Path $Src "server\index.js")
 
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
 function Get-Ver {
@@ -193,7 +195,7 @@ function Update-FromGitHub {
 }
 
 # ---------- Запуск ----------
-if (-not $Menu) { Install-Server; exit 0 }
+if (-not $Menu) { if ($HasSrc) { Install-Server } else { Update-FromGitHub }; exit 0 }
 
 while ($true) {
   $ver = $null
@@ -202,8 +204,8 @@ while ($true) {
   Write-Host "  ═══ ІнфоКлас — сервер ═══" -ForegroundColor Cyan
   Write-Host ("  " + $(if ($ver) { "Встановлено: версія $ver у $InstallDir (порт $Port)" } else { "Сервер на цьому ПК ще не встановлено" }))
   Write-Host ""
-  Write-Host "  1 — $(if ($ver) { 'Перевстановити з цієї теки' } else { 'Встановити з цієї теки' }) (дані зберігаються)"
-  Write-Host "  2 — Оновити до останньої версії з GitHub (дані зберігаються)"
+  if ($HasSrc) { Write-Host "  1 — $(if ($ver) { 'Перевстановити з цієї теки' } else { 'Встановити з цієї теки' }) (дані зберігаються)" }
+  Write-Host "  2 — $(if ($ver) { 'Оновити до останньої версії з GitHub' } else { 'Встановити останню версію з GitHub' }) (дані зберігаються)"
   if ($ver) {
     Write-Host "  3 — Показати пароль вчителя"
     Write-Host "  4 — Змінити пароль вчителя"
@@ -212,7 +214,7 @@ while ($true) {
   $c = Read-Host "  Ваш вибір"
   try {
     switch ($c) {
-      "1" { Install-Server }
+      "1" { if ($HasSrc) { Install-Server } }
       "2" { Update-FromGitHub }
       "3" { if ($ver) { $null = Show-TeacherPassword } }
       "4" { if ($ver) { Set-TeacherPassword (Ask-NewPassword); $null = Show-TeacherPassword } }

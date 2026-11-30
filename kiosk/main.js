@@ -65,13 +65,16 @@ let labMode = 'none';    // режим уроку від сервера
 let allowQuit = false;
 let blockedApps = [];
 let serverApps = [];   // програми для практичних робіт (з налаштувань вчителя)
-let ai = { block: false, hosts: [], apps: [] };   // правило ШІ на поточному уроці
-const isAiUrl = u => {
-  if (!ai.block || !/^https?:/i.test(u)) return false;
-  try { const h = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); return ai.hosts.some(x => h === x || h.endsWith('.' + x)); } catch { return false; }
+let blockedSites = [];  // заборонені сайти (ігри тощо) з налаштувань вчителя: "roblox.com", "yandex.ru/games"
+const isBlockedUrl = u => {
+  if (!blockedSites.length || !/^https?:/i.test(u)) return false;
+  try {
+    const x = new URL(u), h = x.hostname.toLowerCase().replace(/^www\./, ''), hp = h + x.pathname.toLowerCase();
+    return blockedSites.some(s => s.includes('/') ? (hp === s || hp.startsWith(s + '/')) : (h === s || h.endsWith('.' + s)));
+  } catch { return false; }
 };
-const AI_BLOCKED_PAGE = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center;background:#fff7f7">
-  <div><div style="font-size:72px">🚫🤖</div><h1>На цьому уроці ШІ заборонено</h1><p style="font-size:20px">Вчитель вирішив, що цю роботу треба виконати самостійно.<br>Закрий це вікно і повертайся до інструкції.</p></div>`);
+const BLOCKED_PAGE = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center;background:#fff7f7">
+  <div><div style="font-size:72px">🚫🎮</div><h1>Цей сайт заблоковано</h1><p style="font-size:20px">Ігрові сайти під час навчання недоступні.<br>Закрий це вікно і повертайся до роботи.</p></div>`);
 let socket = null;
 
 // ---------- HOTP для офлайн-розблокування ----------
@@ -170,7 +173,7 @@ function connect() {
     socket.emit('device:locked', locked);
     try {
       const r = await fetch(`${cfg.server}/api/device/state?key=${cfg.key}`).then(r => r.json());
-      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; if (r.ai) ai = r.ai;
+      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; blockedSites = r.blocked_sites || []; closeBlockedWindows();
       if (!locked) applyLayout(layout);
     } catch {}
   });
@@ -181,8 +184,7 @@ function connect() {
     if (info?.reason === 'lesson-end' && FROM_LOGIN) { showLock(); return; }
     allowQuit = true; app.quit();
   });
-  socket.on('policy', p => { blockedApps = p.blocked_apps || []; if (p.apps) serverApps = p.apps; });
-  socket.on('ai:policy', p => { ai = p || ai; if (ai.block) closeAiWindows(); });
+  socket.on('policy', p => { blockedApps = p.blocked_apps || []; if (p.apps) serverApps = p.apps; if (p.blocked_sites) { blockedSites = p.blocked_sites; closeBlockedWindows(); } });
   socket.on('lab:mode', m => {
     labMode = m.mode || 'none';
     if (locked) return;
@@ -192,7 +194,7 @@ function connect() {
 
 // ---------- Заборонені програми (Windows і Linux) ----------
 function enforceApps() {
-  const names = ai.block && labMode !== 'none' ? [...blockedApps, ...(ai.apps || [])] : blockedApps;
+  const names = blockedApps;
   if (!names.length) return;
   if (!locked && labMode === 'none') return; // поза уроком ПК вільний
   platform.processes(list => {
@@ -322,7 +324,7 @@ const urlWins = new Map();
 function openUrlWindow({ id, url, lock, title }) {
   if (!/^https?:\/\//i.test(url || '')) return;
   urlWins.get(id)?.destroy();
-  if (isAiUrl(url)) url = AI_BLOCKED_PAGE;
+  if (isBlockedUrl(url)) url = BLOCKED_PAGE;
   const w = new BrowserWindow({
     width: 1200, height: 800, title: title || url, autoHideMenuBar: true, show: false,
     kiosk: !!lock, fullscreen: !!lock, alwaysOnTop: !!lock, closable: !lock, minimizable: !lock,
@@ -342,9 +344,9 @@ function openUrlWindow({ id, url, lock, title }) {
   urlWins.set(id, w);
 }
 ipcMain.on('kiosk:open-url', (e, o) => openUrlWindow(o || {}));
-// ШІ заборонили посеред уроку — вікна з сайтами ШІ показують сторінку-заборону
-function closeAiWindows() {
-  for (const w of urlWins.values()) { try { if (!w.isDestroyed() && isAiUrl(w.webContents.getURL())) w.loadURL(AI_BLOCKED_PAGE); } catch {} }
+// Список доповнили — уже відкриті вікна із забороненими сайтами показують сторінку-заборону
+function closeBlockedWindows() {
+  for (const w of urlWins.values()) { try { if (!w.isDestroyed() && isBlockedUrl(w.webContents.getURL())) w.loadURL(BLOCKED_PAGE); } catch {} }
 }
 ipcMain.on('kiosk:close-url', (e, { id }) => {
   for (const [k, w] of urlWins) if (!id || k === id) { w.allowClose = true; w.destroy(); }
@@ -354,10 +356,10 @@ ipcMain.on('kiosk:close-url', (e, { id }) => {
 if (!autostartArg && !hasArg('--restore-keys')) app.whenReady().then(() => {
   // Перехоплюємо системні комбінації, які можна перехопити (Alt+Tab/Ctrl+Alt+Del — див. README про політики Windows)
   ['CommandOrControl+Esc', 'Alt+F4', 'F11', 'CommandOrControl+Shift+Esc'].forEach(k => { try { globalShortcut.register(k, () => {}); } catch {} });
-  // Коли ШІ заборонено — сайти ШІ не відкриваються в жодному вікні кіоску (і не вбудовуються в сторінки)
+  // Заборонені сайти (ігри тощо) не відкриваються в жодному вікні кіоску і не вбудовуються в сторінки
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (d, cb) => {
-    if (!isAiUrl(d.url)) return cb({});
-    if (d.resourceType === 'mainFrame') return cb({ redirectURL: AI_BLOCKED_PAGE });
+    if (!isBlockedUrl(d.url)) return cb({});
+    if (d.resourceType === 'mainFrame') return cb({ redirectURL: BLOCKED_PAGE });
     cb({ cancel: true });
   });
   createWindow();

@@ -322,7 +322,7 @@ async function lessonEditor(id) {
     <section class="card">
       <h3>🛠 Умови практичної роботи</h3>
       <label>🤖 Використання штучного інтелекту (ChatGPT, Gemini, Copilot…)
-        <select id="aip">${[['deny', '🚫 Заборонено — кіоск блокує сайти й програми ШІ'], ['help', '💡 Лише для пояснень і перевірки (не готові відповіді)'], ['allow', '✅ Дозволено — учень вказує, як використовував']].map(([v, t]) => `<option value="${v}" ${(l.ai_policy || 'deny') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <select id="aip">${[['deny', '🚫 Заборонено — виконувати самостійно'], ['help', '💡 Лише для пояснень і перевірки (не готові відповіді)'], ['allow', '✅ Дозволено — учень вказує, як використовував']].map(([v, t]) => `<option value="${v}" ${(l.ai_policy || 'deny') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <p class="hint">Учень бачить правило над інструкцією. Змінити його можна й під час уроку (кнопка 🤖 на сторінці уроку). Якщо ШІ дозволено, учень отримує кнопки ШІ-сервісів (список — у ⚙️) і наприкінці пише, як ними користувався.</p>
       <h4>🔗 Посилання для роботи</h4>
       <div class="mat-ed">${l.materials.filter(m => m.kind === 'worklink').map(m => `<div class="mat-row"><span>🔗 <a href="${esc(m.url)}" target="_blank">${esc(m.title)}</a> <small class="muted">${esc(m.url)}</small></span><button class="btn sm ghost" data-delm="${m.id}">🗑</button></div>`).join('') || '<p class="muted">Немає. Наприклад: таблиця Юнікоду, онлайн-редактор, тренажер.</p>'}</div>
@@ -1099,9 +1099,13 @@ async function settingsPage() {
       <label>🧰 Програми для практичних робіт — кнопки в кіоску учня (показуються лише встановлені на ПК).
         <small class="muted">Формат рядка: <code>іконка Назва | команда Windows; запасна | команда Linux</code>. Команда — назва .exe або повний шлях, далі параметри. Очистіть поле й збережіть — повернеться стандартний список.</small>
         <textarea id="apps" rows="8" class="mono">${esc(s.apps_text)}</textarea></label>
-      <label>🤖 ШІ-сервіси — кнопки для учнів, коли ШІ на уроці дозволено. Коли заборонено — кіоск блокує ці та інші відомі сайти ШІ.
+      <label>🤖 ШІ-сервіси — кнопки для учнів, коли ШІ на уроці дозволено.
         <small class="muted">Формат рядка: <code>іконка Назва | https://адреса</code>. Порожнє поле + «Зберегти» — стандартний список.</small>
         <textarea id="aisvc" rows="4" class="mono">${esc(s.ai_services_text)}</textarea></label>
+      <label>🎮 Заборонені сайти — ігри, онлайн-ігри, ігрові платформи, сайти розробників ігор. Кіоск не відкриває їх у своїх вікнах.
+        <small class="muted">По одному сайту в рядку (<code>roblox.com</code> блокує й усі його піддомени; <code>yandex.ru/games</code> — лише цей розділ). Рядки з <code>#</code> — коментарі. Порожнє поле + «Зберегти» — стандартний список.</small>
+        <textarea id="sites" rows="8" class="mono">${esc(s.sites_text)}</textarea></label>
+      <div class="row wrap"><input id="site-add" placeholder="Додати сайт, напр. https://www.example-games.com"><button class="btn" id="site-addb" type="button">+ Додати до списку</button></div>
       <label>Термін дії одноразового коду, хв<input type="number" id="ttl" value="${s.unlock_ttl}"></label>
       <label class="switch"><input type="checkbox" id="uos" ${s.unlock_on_start ? 'checked' : ''}> Розблоковувати кіоски, коли я натискаю «▶ Почати урок»</label><br><br>
       <label class="switch"><input type="checkbox" id="cke" ${s.close_kiosk_on_end ? 'checked' : ''}> Після «🏁 Завершити урок»: кіоск з автозапуску (обліковий запис <code>uchen</code>) <b>блокується</b>, запущений вручну через Veyon — <b>закривається</b></label><br><br>
@@ -1113,7 +1117,15 @@ async function settingsPage() {
       <div class="row wrap"><button class="btn" id="app-srv">✏️ Змінити адресу сервера</button><button class="btn ghost" id="app-rl">🔄 Перезавантажити</button></div></section>` : ''}
     <section class="card"><h3>Пароль вчителя</h3>
       <div class="row wrap"><input type="password" id="op" placeholder="Старий пароль"><input type="password" id="np" placeholder="Новий пароль"><button class="btn" id="cp">Змінити</button></div></section>`, '#/settings');
-  $('#sv').onclick = async () => { await put('/settings', { computers: +$('#pcs').value, blocked_apps: $('#ba').value.split('\n'), unlock_ttl: +$('#ttl').value, close_kiosk_on_end: $('#cke').checked, unlock_on_start: $('#uos').checked, apps_text: $('#apps').value, ai_services_text: $('#aisvc').value }); toast('Збережено'); };
+  $('#sv').onclick = async () => { await put('/settings', { computers: +$('#pcs').value, blocked_apps: $('#ba').value.split('\n'), unlock_ttl: +$('#ttl').value, close_kiosk_on_end: $('#cke').checked, unlock_on_start: $('#uos').checked, apps_text: $('#apps').value, ai_services_text: $('#aisvc').value, sites_text: $('#sites').value }); toast('Збережено'); };
+  $('#site-addb').onclick = () => {
+    const v = $('#site-add').value.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+    if (!/^[a-z0-9.-]+\.[a-z0-9-]+(\/.*)?$/.test(v)) return toast('Вкажіть адресу сайту, напр. example.com', 'err');
+    const ta = $('#sites');
+    if (ta.value.split('\n').some(l => l.trim().toLowerCase() === v)) return toast('Цей сайт уже в списку', 'info');
+    ta.value = ta.value.replace(/\s*$/, '') + '\n' + v; ta.scrollTop = ta.scrollHeight; $('#site-add').value = '';
+    toast(v + ' додано — натисніть «Зберегти»');
+  };
   $('#svpc').onclick = () => { localStorage.setItem('pcNo', $('#pcno').value); toast('Цей браузер тепер — ПК ' + $('#pcno').value); };
   $('#clpc').onclick = () => { localStorage.removeItem('pcNo'); $('#pcno').value = ''; toast('Номер ПК очищено'); };
   $('#app-srv')?.addEventListener('click', () => InfoKlasApp.changeServer());

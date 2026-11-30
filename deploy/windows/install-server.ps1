@@ -1,4 +1,4 @@
-﻿﻿<#
+﻿<#
   ІнфоКлас — СЕРВЕР на шкільному ПК з Windows 10/11 (наприклад, ПК вчителя).
   Найпростіше: двічі клацнути install-server.bat — з'явиться меню:
     1 — встановити / перевстановити з цієї теки (дані зберігаються)
@@ -35,6 +35,9 @@ $Src = if ($Source) { Resolve-Path $Source } else { Resolve-Path (Join-Path $PSS
 $RepoZip = "https://codeload.github.com/svictorr-create/Infoklas/zip/refs/heads/main"
 
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
+function Get-Ver {
+  try { return (Get-Content (Join-Path $InstallDir "package.json") -Raw | ConvertFrom-Json).version } catch { return "" }
+}
 function Installed { Test-Path (Join-Path $InstallDir "server\index.js") }
 function Plain($s) { [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
 
@@ -162,7 +165,7 @@ function Install-Server {
   try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 "http://localhost:$Port/"; Write-Host "   Сервер відповідає на http://localhost:$Port" -ForegroundColor Green }
   catch { Write-Host "   УВАГА: сервер не відповідає. Журнал: $InstallDir\logs\server.log" -ForegroundColor Red }
   $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } | Select-Object -ExpandProperty IPAddress
-  $ver = try { (Get-Content "$InstallDir\package.json" -Raw | ConvertFrom-Json).version } catch { "" }
+  $ver = Get-Ver
   Write-Host ""
   Write-Host "Готово! Сервер ІнфоКлас $ver працює як служба Windows і запускається сам." -ForegroundColor Green
   Write-Host "  Вчитель на цьому ПК:   http://localhost:$Port"
@@ -193,7 +196,8 @@ function Update-FromGitHub {
 if (-not $Menu) { Install-Server; exit 0 }
 
 while ($true) {
-  $ver = if (Installed) { try { (Get-Content "$InstallDir\package.json" -Raw | ConvertFrom-Json).version } catch { "?" } } else { $null }
+  $ver = $null
+  if (Installed) { $ver = Get-Ver; if (-not $ver) { $ver = "?" } }
   Write-Host ""
   Write-Host "  ═══ ІнфоКлас — сервер ═══" -ForegroundColor Cyan
   Write-Host ("  " + $(if ($ver) { "Встановлено: версія $ver у $InstallDir (порт $Port)" } else { "Сервер на цьому ПК ще не встановлено" }))

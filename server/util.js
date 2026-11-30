@@ -76,4 +76,17 @@ function hotp(secretHex, counter, digits = 6) {
 function today() { return new Date().toISOString().slice(0, 10); }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); }
 
-module.exports = { hashPw, verifyPw, genPassword, translit, setSecret, signToken, verifyToken, parseCookies, hotp, today, addDays };
+// Пароль вчителя у файлі даних — щоб скрипт встановлення сервера міг показати його, якщо вчитель забув.
+// У Windows доступ до файлу лише в адміністраторів і служби (SYSTEM).
+function teacherPwFile(dataDir) { return require('path').join(dataDir, 'teacher-password.txt'); }
+function saveTeacherPw(dataDir, pw) {
+  const fs = require('fs'), f = teacherPwFile(dataDir);
+  try {
+    fs.writeFileSync(f, String(pw), { encoding: 'utf8', mode: 0o600 });
+    if (process.platform === 'win32') require('child_process').spawnSync('icacls', [f, '/inheritance:r', '/grant:r', '*S-1-5-32-544:F', '*S-1-5-18:F'], { windowsHide: true });
+  } catch (e) { console.warn('Не вдалося зберегти пароль вчителя у файл:', e.message); }
+}
+function readTeacherPw(dataDir) {
+  try { return require('fs').readFileSync(teacherPwFile(dataDir), 'utf8'); } catch { return null; }
+}
+module.exports = { hashPw, verifyPw, saveTeacherPw, readTeacherPw, genPassword, translit, setSecret, signToken, verifyToken, parseCookies, hotp, today, addDays };

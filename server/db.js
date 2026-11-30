@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { hashPw } = require('./util');
+const { hashPw, saveTeacherPw } = require('./util');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(path.join(DATA_DIR, 'uploads', 'screens'), { recursive: true });
@@ -218,6 +218,7 @@ if (!get("SELECT id FROM users WHERE role='teacher'")) {
   const login = process.env.TEACHER_LOGIN || 'teacher';
   const pw = process.env.TEACHER_PASSWORD || 'teacher123';
   run("INSERT INTO users(role,name,login,pw_hash) VALUES('teacher',?,?,?)", 'Вчитель', login, hashPw(pw));
+  saveTeacherPw(DATA_DIR, pw);
   console.log(`\n  Створено обліковий запис вчителя: ${login} / ${pw}  (змініть пароль у Налаштуваннях!)\n`);
   require('./seed')({ all, get, run, tx });
 }

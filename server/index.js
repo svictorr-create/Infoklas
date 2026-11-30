@@ -83,6 +83,7 @@ app.post('/api/me/password', auth, teacher, h(req => {
   if (!U.verifyPw(old, u.pw_hash)) bad('Старий пароль невірний');
   if (!password || password.length < 6) bad('Пароль має бути не коротший за 6 символів');
   run('UPDATE users SET pw_hash=? WHERE id=?', U.hashPw(password), req.user.id);
+  U.saveTeacherPw(DATA_DIR, password); // скрипт встановлення сервера покаже його, якщо вчитель забуде
   return { ok: true };
 }));
 

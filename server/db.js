@@ -199,6 +199,16 @@ db.exec(`CREATE TABLE IF NOT EXISTS teacher_notes (
 // Міграція: правило використання ШІ (урок — типове, заняття — змінене вчителем під час уроку)
 if (!all('PRAGMA table_info(lessons)').some(c => c.name === 'ai_policy')) db.exec("ALTER TABLE lessons ADD COLUMN ai_policy TEXT DEFAULT 'deny'");
 if (!all('PRAGMA table_info(sessions)').some(c => c.name === 'ai_policy')) db.exec('ALTER TABLE sessions ADD COLUMN ai_policy TEXT');
+// Міграція: PIN-код учня для входу в класі (4 цифри, унікальний у межах класу; вчитель бачить його на картці)
+if (!all('PRAGMA table_info(users)').some(c => c.name === 'pin')) db.exec('ALTER TABLE users ADD COLUMN pin TEXT');
+function newPin(classId, exceptId) {
+  for (let i = 0; i < 2000; i++) {
+    const p = String(crypto.randomInt(10000)).padStart(4, '0');
+    if (/^(\d)\1{3}$/.test(p) || '0123456789'.includes(p) || '9876543210'.includes(p)) continue; // без 1111, 1234, 4321
+    if (!get("SELECT 1 FROM users WHERE role='student' AND class_id IS ? AND pin=? AND id<>?", classId, p, exceptId || 0)) return p;
+  }
+  throw new Error('Не вдалося підібрати унікальний PIN');
+}
 if (setting('computers') == null) setSetting('computers', 10);
 const LINUX_APPS = ['chrome', 'chromium', 'chromium-browser', 'firefox', 'firefox-bin', 'opera', 'brave', 'vivaldi-bin', 'yandex_browser',
   'steam', 'discord', 'telegram-desktop', 'minetest', 'supertuxkart'];
@@ -223,4 +233,6 @@ if (!get("SELECT id FROM users WHERE role='teacher'")) {
   require('./seed')({ all, get, run, tx });
 }
 
-module.exports = { db, all, get, run, tx, setting, setSetting, DATA_DIR };
+// PIN-коди учням, у яких їх ще немає (наявні бази, демо-дані)
+for (const u of all("SELECT id, class_id FROM users WHERE role='student' AND (pin IS NULL OR pin='')")) run('UPDATE users SET pin=? WHERE id=?', newPin(u.class_id, u.id), u.id);
+module.exports = { db, all, get, run, tx, setting, setSetting, DATA_DIR, newPin };

@@ -7,7 +7,7 @@ const express = require('express');
 const multer = require('multer');
 const { Server } = require('socket.io');
 
-const { all, get, run, tx, setting, setSetting, DATA_DIR } = require('./db');
+const { all, get, run, tx, setting, setSetting, DATA_DIR, newPin } = require('./db');
 const U = require('./util');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
@@ -75,6 +75,53 @@ app.post('/api/login', h((req, res) => {
   if (u.role === 'student') io.to('teacher').emit('login', { student_id: u.id, name: u.name, pc: pcNo, at: new Date().toISOString() });
   return { ok: true, token: tok, user: { id: u.id, role: u.role, name: u.name } };
 }));
+// ---------- Вхід у класі за PIN-кодами: «скільки вас за ПК» + PIN кожного ----------
+// Працює лише на класному ПК (відомий номер) і лише під час уроку: PIN шукається серед учнів класу, що зараз на уроці.
+const pinFails = new Map(); // ПК/IP -> { n, until }
+const pinKey = (req, pc) => 'pc' + (pc || '?') + '|' + req.ip;
+const pinSession = () => get("SELECT s.*, c.name class_name, l.title lesson_title FROM sessions s JOIN classes c ON c.id=s.class_id LEFT JOIN lessons l ON l.id=s.lesson_id WHERE s.status='active' ORDER BY s.id DESC LIMIT 1");
+app.get('/api/pin-login', h(req => {
+  const s = pinSession();
+  return s ? { active: true, class_name: s.class_name, lesson_title: s.lesson_title || '', max: 4 } : { active: false };
+}));
+app.post('/api/pin-login', h((req, res) => {
+  const pcNo = parseInt(req.body.pc, 10) || null;
+  if (!pcNo) bad('Вхід за PIN-кодом — лише на комп\'ютерах класу. Увійди логіном і паролем.');
+  const s = pinSession();
+  if (!s) bad('Урок ще не почався — PIN-коди діють лише під час уроку. Увійди логіном і паролем.');
+  const key = pinKey(req, pcNo), f = pinFails.get(key);
+  if (f && f.until > Date.now()) bad(`Забагато невдалих спроб. Зачекай ${Math.ceil((f.until - Date.now()) / 1000)} с або поклич вчителя.`);
+  const pins = (Array.isArray(req.body.pins) ? req.body.pins : []).map(p => String(p || '').trim());
+  if (!pins.length || pins.length > 4) bad('Вкажи, скільки вас за комп\'ютером (1–4)');
+  const empty = pins.findIndex(p => !/^\d{4}$/.test(p));
+  if (empty >= 0) bad(`Учень ${empty + 1}: PIN — це 4 цифри`);
+  if (new Set(pins).size !== pins.length) bad('Один і той самий PIN введено двічі — кожен вводить свій');
+  const users = pins.map(p => get("SELECT * FROM users WHERE role='student' AND active=1 AND class_id=? AND pin=?", s.class_id, p));
+  const wrong = users.map((u, i) => u ? null : i + 1).filter(Boolean);
+  if (wrong.length) {
+    const n = (f && Date.now() - f.at < 120000 ? f.n : 0) + 1;
+    pinFails.set(key, { n, at: Date.now(), until: n >= 5 ? Date.now() + 60000 : 0 });
+    if (n === 5) notifyTeachers(`⚠️ ПК ${pcNo}: 5 невдалих спроб входу за PIN-кодом`, `#/live/${s.id}`);
+    bad(`Невірний PIN: ${wrong.map(i => 'учень ' + i).join(', ')}. Перевір і спробуй ще раз.`);
+  }
+  pinFails.delete(key);
+  // Хто сидів за цим ПК, але не ввійшов зараз, — пересів (знімаємо з ПК)
+  const ids = users.map(u => u.id);
+  run(`DELETE FROM seating WHERE session_id=? AND computer_no=? AND student_id NOT IN (${ids.join(',')})`, s.id, pcNo);
+  const host = String(req.body.host || '').slice(0, 64) || null, client = req.body.client || 'web';
+  for (const u of users) {
+    run('INSERT INTO login_log(user_id,ip,computer_no,client,place,host) VALUES(?,?,?,?,?,?)', u.id, req.ip, pcNo, client + '+pin', 'class', host);
+    studentArrived(s, u, pcNo);
+    io.to('teacher').emit('login', { student_id: u.id, name: u.name, pc: pcNo, at: new Date().toISOString() });
+  }
+  // За клавіатурою — перший; сесія на ПК — його, прогрес групи зараховується всім (як і раніше)
+  const first = users[0];
+  run("UPDATE seating SET role=CASE WHEN student_id=? THEN 'driver' ELSE 'navigator' END, was_driver=CASE WHEN student_id=? THEN 1 ELSE was_driver END WHERE session_id=? AND computer_no=?", first.id, first.id, s.id, pcNo);
+  io.to('teacher').emit('live:changed', { session_id: s.id });
+  const tok = U.signToken({ uid: first.id, pc: pcNo, client }, 3600 * 24 * 30);
+  res.setHeader('Set-Cookie', `tok=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${3600 * 24 * 30}${req.secure ? '; Secure' : ''}`);
+  return { ok: true, names: users.map(u => u.name), user: { id: first.id, role: 'student', name: first.name } };
+}));
 app.post('/api/logout', (req, res) => { res.setHeader('Set-Cookie', 'tok=; Path=/; Max-Age=0'); res.json({ ok: true }); });
 app.get('/api/me', auth, h(req => ({ user: req.user, pc: req.pc, client: req.client, pcName: req.pc ? get('SELECT name FROM devices WHERE computer_no=?', req.pc)?.name || null : null })));
 app.post('/api/me/password', auth, teacher, h(req => {
@@ -91,7 +138,7 @@ app.post('/api/me/password', auth, teacher, h(req => {
 // Допоміжні функції домену
 // ======================================================================
 const activeSession = classId => get("SELECT * FROM sessions WHERE class_id=? AND status='active' ORDER BY id DESC LIMIT 1", classId);
-const studentsOf = classId => all("SELECT id, name, login, pw_plain, active FROM users WHERE role='student' AND class_id=? ORDER BY name", classId);
+const studentsOf = classId => all("SELECT id, name, login, pw_plain, pin, active FROM users WHERE role='student' AND class_id=? ORDER BY name", classId);
 const stepsOf = lessonId => all('SELECT * FROM steps WHERE lesson_id=? ORDER BY position, id', lessonId);
 
 function notifyTeachers(text, link) {
@@ -253,8 +300,9 @@ app.post('/api/classes/:id/students', auth, teacher, h(req => {
     const base = U.translit(name.split(' ')[0]) || 'student';
     let login = base, i = 1;
     while (get('SELECT 1 FROM users WHERE login=?', login)) login = base + (++i);
-    const id = run("INSERT INTO users(role,name,login,pw_hash,pw_plain,class_id) VALUES('student',?,?,?,?,?)", name, login, U.hashPw(pw), pw, req.params.id).lastInsertRowid;
-    return { id, name, login, password: pw };
+    const pin = newPin(+req.params.id);
+    const id = run("INSERT INTO users(role,name,login,pw_hash,pw_plain,class_id,pin) VALUES('student',?,?,?,?,?,?)", name, login, U.hashPw(pw), pw, req.params.id, pin).lastInsertRowid;
+    return { id, name, login, password: pw, pin };
   }));
 }));
 app.put('/api/students/:id', auth, teacher, h(req => {
@@ -262,12 +310,20 @@ app.put('/api/students/:id', auth, teacher, h(req => {
   if (login && get('SELECT 1 FROM users WHERE login=? AND id<>?', login, req.params.id)) bad('Такий логін уже існує');
   run("UPDATE users SET name=COALESCE(?,name), login=COALESCE(?,login), class_id=COALESCE(?,class_id), active=COALESCE(?,active) WHERE id=? AND role='student'",
     name ?? null, login ?? null, class_id ?? null, active ?? null, req.params.id);
+  const u = get('SELECT id, class_id, pin FROM users WHERE id=?', req.params.id);
+  if (u && get("SELECT 1 FROM users WHERE role='student' AND class_id IS ? AND pin=? AND id<>?", u.class_id, u.pin, u.id)) run('UPDATE users SET pin=? WHERE id=?', newPin(u.class_id, u.id), u.id);
   return { ok: true };
 }));
 app.post('/api/students/:id/reset', auth, teacher, h(req => {
   const pw = U.genPassword();
   run("UPDATE users SET pw_hash=?, pw_plain=? WHERE id=? AND role='student'", U.hashPw(pw), pw, req.params.id);
   return { password: pw };
+}));
+app.post('/api/students/:id/pin', auth, teacher, h(req => {
+  const u = get("SELECT id, class_id FROM users WHERE id=? AND role='student'", req.params.id); if (!u) bad('Учня не знайдено');
+  const pin = newPin(u.class_id, u.id);
+  run('UPDATE users SET pin=? WHERE id=?', pin, u.id);
+  return { pin };
 }));
 app.delete('/api/students/:id', auth, teacher, h(req => { run("DELETE FROM users WHERE id=? AND role='student'", req.params.id); return { ok: true }; }));
 
@@ -968,7 +1024,7 @@ app.get('/api/classes/:id/journal', auth, teacher, h(req => {
 }));
 
 app.get('/api/students/:id/profile', auth, teacher, h(req => {
-  const st = get("SELECT id, name, login, pw_plain, class_id FROM users WHERE id=? AND role='student'", req.params.id);
+  const st = get("SELECT id, name, login, pw_plain, pin, class_id FROM users WHERE id=? AND role='student'", req.params.id);
   if (!st) bad('Учня не знайдено');
   const cls = get('SELECT * FROM classes WHERE id=?', st.class_id);
   const lessonIds = cls?.course_id ? lessonIdsOfCourse(cls.course_id) : [];

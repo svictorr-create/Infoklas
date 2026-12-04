@@ -126,11 +126,11 @@ async function classPage(id) {
   const main = shellFn(`
     <div class="crumbs"><a href="#/">Класи</a> › ${esc(cls.name)}</div>
     <div class="page-head"><h1>👥 ${esc(cls.name)}: учні</h1>
-      <div class="row"><button class="btn" id="print">🖨 Картки з паролями</button><button class="btn primary" id="add">+ Додати учнів</button></div></div>
-    <table class="tbl"><thead><tr><th>Учень</th><th>Логін</th><th>Пароль</th><th>Останній вхід</th><th></th></tr></thead><tbody>
+      <div class="row"><button class="btn" id="print">🖨 Картки з паролями і PIN</button><button class="btn primary" id="add">+ Додати учнів</button></div></div>
+    <table class="tbl"><thead><tr><th>Учень</th><th>Логін</th><th>Пароль</th><th title="Для входу в класі: «скільки вас за ПК» + PIN кожного">PIN</th><th>Останній вхід</th><th></th></tr></thead><tbody>
     ${students.map(s => `<tr class="${s.active ? '' : 'dim'}">
       <td>${s.online ? '<span class="dot on" title="онлайн"></span>' : '<span class="dot"></span>'} <a href="#/student/${s.id}">${esc(s.name)}</a></td>
-      <td><code>${esc(s.login)}</code></td><td><code class="pw">${esc(s.pw_plain || '••••')}</code></td>
+      <td><code>${esc(s.login)}</code></td><td><code class="pw">${esc(s.pw_plain || '••••')}</code></td><td><code class="pw pin">${esc(s.pin || '—')}</code> <button class="btn sm ghost" data-pin="${s.id}" title="Новий PIN">🔄</button></td>
       <td>${s.last_login ? fmtDate(s.last_login, true) : '<span class="muted">ніколи</span>'}</td>
       <td class="row-actions"><button class="btn sm" data-reset="${s.id}" title="Згенерувати новий пароль">🔑 Новий пароль</button>
         <button class="btn sm ghost" data-ed="${s.id}">✏️</button></td></tr>`).join('')}
@@ -141,7 +141,7 @@ async function classPage(id) {
       <td>${s.status === 'active' ? '<span class="live-dot">● іде</span>' : s.status === 'cancelled' ? `🚨 ${esc(s.cancel_reason || 'не відбувся')}` : '✓ проведено'}</td>
       <td>${s.present}</td><td><a href="#/live/${s.id}">відкрити</a> <button class="btn sm ghost" data-delsess="${s.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=5 class="muted">Ще не було</td></tr>'}
     </tbody></table>
-    <div id="print-area" class="print-only">${students.map(s => `<div class="pcard"><b>${esc(s.name)}</b><div>${esc(location.host)}</div><div>Логін: <code>${esc(s.login)}</code></div><div>Пароль: <code>${esc(s.pw_plain || '')}</code></div></div>`).join('')}</div>
+    <div id="print-area" class="print-only">${students.map(s => `<div class="pcard"><b>${esc(s.name)}</b><div>${esc(location.host)}</div><div>Логін: <code>${esc(s.login)}</code></div><div>Пароль: <code>${esc(s.pw_plain || '')}</code></div><div class="pcard-pin">PIN у класі: <code>${esc(s.pin || '')}</code></div></div>`).join('')}</div>
   `, '#/');
   $('#print').onclick = () => window.print();
   $('#add').onclick = () => {
@@ -173,7 +173,7 @@ async function classPage(id) {
     const create = async () => {
       const r = await api(`/classes/${id}/students`, { body: { names: $('#nfinal', m.el).value } });
       m.close();
-      modal(`<h3>Створено ${r.length} облікових записів</h3><table class="tbl">${r.map(x => `<tr><td>${esc(x.name)}</td><td><code>${esc(x.login)}</code></td><td><code>${esc(x.password)}</code></td></tr>`).join('')}</table>
+      modal(`<h3>Створено ${r.length} облікових записів</h3><table class="tbl"><tr><th>Учень</th><th>Логін</th><th>Пароль</th><th>PIN</th></tr>${r.map(x => `<tr><td>${esc(x.name)}</td><td><code>${esc(x.login)}</code></td><td><code>${esc(x.password)}</code></td><td><code>${esc(x.pin)}</code></td></tr>`).join('')}</table>
         <p class="hint">Роздрукуйте картки кнопкою «🖨 Картки з паролями».</p>`, { onClose: render });
     };
   };
@@ -181,6 +181,11 @@ async function classPage(id) {
     if (!confirm('Згенерувати новий пароль? Старий перестане діяти.')) return;
     const r = await api(`/students/${b.dataset.reset}/reset`, { body: {} });
     modal(`<h3>Новий пароль</h3><div class="pw-big">${esc(r.password)}</div>`, { onClose: render });
+  });
+  $$('[data-pin]', main).forEach(b => b.onclick = async () => {
+    if (!confirm('Згенерувати новий PIN? Старий перестане діяти.')) return;
+    const r = await api(`/students/${b.dataset.pin}/pin`, { body: {} });
+    modal(`<h3>Новий PIN</h3><div class="pw-big">${esc(r.pin)}</div>`, { onClose: render });
   });
   $$('[data-ed]', main).forEach(b => b.onclick = () => {
     const s = students.find(x => x.id === +b.dataset.ed);
@@ -201,7 +206,7 @@ async function studentProfile(id) {
   const main = shellFn(`
     <div class="crumbs"><a href="#/class/${d.cls?.id}">${esc(d.cls?.name || '')}</a> › ${esc(d.student.name)}</div>
     <h1>${esc(d.student.name)}</h1>
-    <p>Логін <code>${esc(d.student.login)}</code> · пароль <code>${esc(d.student.pw_plain || '')}</code> · <a class="btn sm" href="#/folder/${d.student.id}">📂 Папка учня</a></p>
+    <p>Логін <code>${esc(d.student.login)}</code> · пароль <code>${esc(d.student.pw_plain || '')}</code> · PIN <code>${esc(d.student.pin || '')}</code> · <a class="btn sm" href="#/folder/${d.student.id}">📂 Папка учня</a></p>
     <div class="legend">${Object.entries(counts).map(([k, n]) => `<span><span class="st ${STATES[k].cls}">${STATES[k].icon}</span> ${STATES[k].label}: <b>${n}</b></span>`).join('')}</div>
     <div class="grid2">
       <section class="card"><h3>Уроки</h3><table class="tbl compact">${d.lessons.map(l => `<tr><td><span class="st ${STATES[l.status?.state || 'none'].cls}">${STATES[l.status?.state || 'none'].icon}</span></td>

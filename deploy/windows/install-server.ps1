@@ -5,10 +5,13 @@
     2 — оновити до останньої версії з GitHub (дані зберігаються)
     3 — показати пароль вчителя
     4 — змінити пароль вчителя
+    5 — видалити сервер (з даними або без)
 
   Без меню (від імені адміністратора, з теки проєкту):
     Set-ExecutionPolicy -Scope Process Bypass -Force
     .\deploy\windows\install-server.ps1 -TeacherPassword "надійний-пароль"
+    .\deploy\windows\install-server.ps1 -Uninstall          # видалити (дані залишаться)
+    .\deploy\windows\install-server.ps1 -Uninstall -PurgeData  # видалити разом з даними (архів бази — у Документах)
 
   Встановлення:
    1. встановлює Node.js LTS і NSSM (через winget), якщо їх немає;
@@ -22,6 +25,8 @@ param(
   [int]$Port = 3000,
   [string]$InstallDir = "C:\InfoKlas",
   [switch]$Menu,
+  [switch]$Uninstall,
+  [switch]$PurgeData,
   [string]$Source = ""        # тека з новою версією (для оновлення з GitHub)
 )
 $ErrorActionPreference = "Stop"
@@ -194,7 +199,90 @@ function Update-FromGitHub {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 
+# ---------- Видалення ----------
+# Зупиняє й видаляє службу, правило брандмауера і файли програми.
+# Дані (база, файли учнів, пароль вчителя) за замовчуванням залишаються в $InstallDir\data —
+# їх підхопить наступне встановлення. Якщо видаляти й дані — спершу робиться ZIP-архів у «Документах».
+function Uninstall-Server([bool]$purge, [bool]$ask) {
+  if (-not (Installed) -and -not (Get-Service InfoKlas -ErrorAction SilentlyContinue) -and -not (Test-Path $InstallDir)) {
+    Write-Host "Сервер ІнфоКлас на цьому ПК не встановлено." -ForegroundColor Yellow; return
+  }
+  if ($ask) {
+    Write-Host ""
+    Write-Host "  Видалення сервера ІнфоКлас з $InstallDir" -ForegroundColor Yellow
+    Write-Host "  Учні та вчитель не зможуть підключитися, доки сервер не встановлять знову."
+    Write-Host ""
+    Write-Host "  1 — Видалити програму, ДАНІ ЗАЛИШИТИ (класи, учні, журнал, роботи — у $InstallDir\data)"
+    Write-Host "  2 — Видалити все разом з даними (перед цим — архів бази в «Документах»)"
+    Write-Host "  0 — Скасувати"
+    $m = Read-Host "  Ваш вибір"
+    if ($m -eq "1") { $purge = $false }
+    elseif ($m -eq "2") {
+      $purge = $true
+      Write-Host "  УВАГА: будуть видалені всі класи, учні, оцінки, журнал і роботи учнів." -ForegroundColor Red
+      if ((Read-Host "  Щоб підтвердити, введіть слово ВИДАЛИТИ") -cne "ВИДАЛИТИ") { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+    }
+    else { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+  }
+  Set-Location $env:TEMP   # щоб поточна тека не заважала видаленню
+
+  Write-Host "== 1. Служба Windows InfoKlas" -ForegroundColor Cyan
+  if (Get-Service InfoKlas -ErrorAction SilentlyContinue) {
+    if (Get-Command nssm -ErrorAction SilentlyContinue) {
+      nssm stop InfoKlas 2>$null | Out-Null
+      nssm remove InfoKlas confirm 2>$null | Out-Null
+    } else {
+      Stop-Service InfoKlas -Force -ErrorAction SilentlyContinue
+      sc.exe delete InfoKlas | Out-Null
+    }
+    Start-Sleep 2
+    Write-Host "   службу зупинено й видалено"
+  } else { Write-Host "   служби немає" }
+
+  Write-Host "== 2. Правило брандмауера" -ForegroundColor Cyan
+  Get-NetFirewallRule -DisplayName "InfoKlas" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  Write-Host "   видалено"
+
+  Write-Host "== 3. Файли" -ForegroundColor Cyan
+  if (Test-Path $InstallDir) {
+    $data = Join-Path $InstallDir "data"
+    if ($purge) {
+      if (Test-Path (Join-Path $data "school.db")) {
+        $docs = [Environment]::GetFolderPath("MyDocuments")
+        if (-not $docs -or -not (Test-Path $docs)) { $docs = $env:PUBLIC }
+        $zip = Join-Path $docs ("InfoKlas-arhiv-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
+        try {
+          Compress-Archive -Path (Join-Path $data "*") -DestinationPath $zip -Force
+          Write-Host "   Архів даних (про всяк випадок): $zip" -ForegroundColor Green
+        } catch {
+          Write-Host "   Не вдалося створити архів даних: $($_.Exception.Message)" -ForegroundColor Red
+          if ((Read-Host "   Усе одно видалити дані без архіву? (так/ні)") -ne "так") { $purge = $false }
+        }
+      }
+    }
+    if ($purge) {
+      Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
+    } else {
+      Get-ChildItem -Force $InstallDir | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $left = @(Get-ChildItem -Force -Recurse $InstallDir -ErrorAction SilentlyContinue | Where-Object { $purge -or $_.FullName -notlike "$data*" })
+    if ($left.Count) { Write-Host "   Деякі файли зайняті й не видалились — перезавантажте ПК і видаліть теку $InstallDir вручну." -ForegroundColor Yellow }
+    elseif ($purge) { Write-Host "   теку $InstallDir видалено повністю" }
+    else { Write-Host "   програму видалено; дані залишились у $data" }
+  }
+
+  Write-Host ""
+  Write-Host "Сервер ІнфоКлас видалено." -ForegroundColor Green
+  if (-not $purge -and (Test-Path (Join-Path $InstallDir "data"))) {
+    Write-Host "  Дані збережено в $InstallDir\data — після повторного встановлення все повернеться."
+    Write-Host "  Щоб прибрати і їх — запустіть видалення ще раз і оберіть «Видалити все разом з даними»."
+  }
+  Write-Host "  Node.js і NSSM залишились (їх можуть використовувати інші програми)."
+  Write-Host "  Їх можна видалити окремо: «Параметри» → «Програми» або winget uninstall OpenJS.NodeJS.LTS / NSSM.NSSM"
+}
+
 # ---------- Запуск ----------
+if ($Uninstall) { Uninstall-Server ([bool]$PurgeData) $false; exit 0 }
 if (-not $Menu) { if ($HasSrc) { Install-Server } else { Update-FromGitHub }; exit 0 }
 
 while ($true) {
@@ -210,6 +298,7 @@ while ($true) {
     Write-Host "  3 — Показати пароль вчителя"
     Write-Host "  4 — Змінити пароль вчителя"
   }
+  if ($ver -or (Test-Path $InstallDir) -or (Get-Service InfoKlas -ErrorAction SilentlyContinue)) { Write-Host "  5 — Видалити сервер" }
   Write-Host "  0 — Вихід"
   $c = Read-Host "  Ваш вибір"
   try {
@@ -218,6 +307,7 @@ while ($true) {
       "2" { Update-FromGitHub }
       "3" { if ($ver) { $null = Show-TeacherPassword } }
       "4" { if ($ver) { Set-TeacherPassword (Ask-NewPassword); $null = Show-TeacherPassword } }
+      "5" { Uninstall-Server $false $true }
       "0" { exit 0 }
       default { }
     }

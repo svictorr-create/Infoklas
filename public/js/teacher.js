@@ -1,6 +1,6 @@
 // Кабінет вчителя
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE } from './core.js';
-import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage } from './demo.js';
+import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
 let shellFn = null;
 const bus = new EventTarget();
@@ -120,17 +120,34 @@ async function startLessonDialog(classId) {
 // =====================================================================
 // Учні класу: паролі, вхід, історія уроків
 // =====================================================================
+// Програма учня (загальна класу чи індивідуальна) і форма навчання
+const FORMS = { class: 'класна', individual: 'індивідуальна', family: 'сімейна (домашня)', external: 'екстернат' };
+function programFields(s, courses, cls) {
+  const own = s.course_id && s.course_id !== cls?.course_id ? s.course_id : '';
+  return `<label>📚 Програма<select id="pcourse"><option value="">Програма класу${cls?.course_id ? ' — ' + esc(courses.find(c => c.id === cls.course_id)?.title || '') : ''}</option>
+      ${courses.filter(c => c.id !== cls?.course_id).map(c => `<option value="${c.id}" ${c.id === own ? 'selected' : ''}>👤 ${esc(c.title)}</option>`).join('')}</select></label>
+    <label>Форма навчання<select id="pform">${Object.entries(FORMS).map(([k, v]) => `<option value="${k}" ${(s.study_form || 'class') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <p class="hint">Індивідуальна програма — менше тем, простіші завдання. Створіть її на сторінці «📚 Програма» кнопкою «📋 Копія для індивідуальної програми». Учень бачить лише свою програму й проходить її самостійно вдома (на уроках у класі він також бачить урок класу).</p>`;
+}
+const programValues = el => ({ course_id: $('#pcourse', el).value ? +$('#pcourse', el).value : null, study_form: $('#pform', el).value });
+
 async function classPage(id) {
-  const [classes, students, sessions] = await Promise.all([api('/classes'), api(`/classes/${id}/students`), api('/sessions?class_id=' + id)]);
+  const [classes, students, sessions, courses] = await Promise.all([api('/classes'), api(`/classes/${id}/students`), api('/sessions?class_id=' + id), api('/courses')]);
   const cls = classes.find(c => c.id === +id);
+  const progOf = s => {
+    const own = s.course_id && s.course_id !== cls.course_id ? courses.find(c => c.id === s.course_id) : null;
+    const form = s.study_form && s.study_form !== 'class' ? FORMS[s.study_form] : '';
+    return own || form ? `<span class="prog-ind" title="Індивідуальна програма">${own ? '👤 ' + esc(own.title) : '<span class="muted">програма класу</span>'}${form ? ` <small>· ${esc(form)}</small>` : ''}</span>` : '<span class="muted">програма класу</span>';
+  };
   const main = shellFn(`
     <div class="crumbs"><a href="#/">Класи</a> › ${esc(cls.name)}</div>
     <div class="page-head"><h1>👥 ${esc(cls.name)}: учні</h1>
       <div class="row"><button class="btn" id="print">🖨 Картки з паролями і PIN</button><button class="btn primary" id="add">+ Додати учнів</button></div></div>
-    <table class="tbl"><thead><tr><th>Учень</th><th>Логін</th><th>Пароль</th><th title="Для входу в класі: «скільки вас за ПК» + PIN кожного">PIN</th><th>Останній вхід</th><th></th></tr></thead><tbody>
+    <table class="tbl"><thead><tr><th>Учень</th><th>Логін</th><th>Пароль</th><th title="Для входу в класі: «скільки вас за ПК» + PIN кожного">PIN</th><th>Програма / форма навчання</th><th>Останній вхід</th><th></th></tr></thead><tbody>
     ${students.map(s => `<tr class="${s.active ? '' : 'dim'}">
       <td>${s.online ? '<span class="dot on" title="онлайн"></span>' : '<span class="dot"></span>'} <a href="#/student/${s.id}">${esc(s.name)}</a></td>
       <td><code>${esc(s.login)}</code></td><td><code class="pw">${esc(s.pw_plain || '••••')}</code></td><td><code class="pw pin">${esc(s.pin || '—')}</code> <button class="btn sm ghost" data-pin="${s.id}" title="Новий PIN">🔄</button></td>
+      <td>${progOf(s)}</td>
       <td>${s.last_login ? fmtDate(s.last_login, true) : '<span class="muted">ніколи</span>'}</td>
       <td class="row-actions"><button class="btn sm" data-reset="${s.id}" title="Згенерувати новий пароль">🔑 Новий пароль</button>
         <button class="btn sm ghost" data-ed="${s.id}">✏️</button></td></tr>`).join('')}
@@ -191,9 +208,10 @@ async function classPage(id) {
     const s = students.find(x => x.id === +b.dataset.ed);
     const m = modal(`<h3>Учень</h3><label>Ім'я<input id="n" value="${esc(s.name)}"></label><label>Логін<input id="l" value="${esc(s.login)}"></label>
       <label>Клас<select id="c">${classes.map(c => `<option value="${c.id}" ${c.id === +id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      ${programFields(s, courses, cls)}
       <label class="switch"><input type="checkbox" id="a" ${s.active ? 'checked' : ''}> активний</label>
       <div class="row"><button class="btn primary" id="sv">Зберегти</button><button class="btn danger" id="dl">Видалити</button></div>`);
-    $('#sv', m.el).onclick = async () => { await put('/students/' + s.id, { name: $('#n', m.el).value, login: $('#l', m.el).value, class_id: +$('#c', m.el).value, active: $('#a', m.el).checked ? 1 : 0 }); m.close(); render(); };
+    $('#sv', m.el).onclick = async () => { await put('/students/' + s.id, { name: $('#n', m.el).value, login: $('#l', m.el).value, class_id: +$('#c', m.el).value, active: $('#a', m.el).checked ? 1 : 0, ...programValues(m.el) }); m.close(); render(); };
     $('#dl', m.el).onclick = async () => { if (confirm('Видалити учня і весь його прогрес?')) { await del('/students/' + s.id); m.close(); render(); } };
   });
   $$('[data-delsess]', main).forEach(b => b.onclick = async () => { if (confirm('Видалити запис про урок (відвідування, розсадку)? Прогрес учнів залишиться.')) { await del('/sessions/' + b.dataset.delsess); render(); } });
@@ -207,16 +225,23 @@ async function studentProfile(id) {
     <div class="crumbs"><a href="#/class/${d.cls?.id}">${esc(d.cls?.name || '')}</a> › ${esc(d.student.name)}</div>
     <h1>${esc(d.student.name)}</h1>
     <p>Логін <code>${esc(d.student.login)}</code> · пароль <code>${esc(d.student.pw_plain || '')}</code> · PIN <code>${esc(d.student.pin || '')}</code> · <a class="btn sm" href="#/folder/${d.student.id}">📂 Папка учня</a></p>
+    <p class="prog-line">📚 Програма: <b>${esc(d.student.course_title || '—')}</b>${d.student.course_id && d.student.course_id !== d.cls?.course_id ? ' <span class="prog-ind">👤 індивідуальна</span>' : ' <span class="muted">(програма класу)</span>'}
+      · форма навчання: <b>${esc(d.forms[d.student.study_form || 'class'])}</b> <button class="btn sm" id="prog">✏️ Змінити</button></p>
     <div class="legend">${Object.entries(counts).map(([k, n]) => `<span><span class="st ${STATES[k].cls}">${STATES[k].icon}</span> ${STATES[k].label}: <b>${n}</b></span>`).join('')}</div>
     <div class="grid2">
       <section class="card"><h3>Уроки</h3><table class="tbl compact">${d.lessons.map(l => `<tr><td><span class="st ${STATES[l.status?.state || 'none'].cls}">${STATES[l.status?.state || 'none'].icon}</span></td>
-        <td><a href="#" data-cell="${l.id}">${esc(l.title)}</a></td><td class="muted">${l.status?.total ? `сам ${l.status.self}, у групі ${l.status.group} / ${l.status.total}` : ''}${l.status?.home ? ' · 🏠' : ''}${d.notes.some(n => n.lesson_id === l.id) ? ' · 📝' : ''}</td></tr>`).join('')}</table></section>
+        <td><a href="#" data-cell="${l.id}">${esc(l.title)}</a></td><td class="muted">${l.notes_read ? `<span title="Конспект прочитано ${fmtDate(l.notes_read, true)}">📖</span> ` : ''}${l.status?.total ? `сам ${l.status.self}, у групі ${l.status.group} / ${l.status.total}` : ''}${l.status?.home ? ' · 🏠' : ''}${d.notes.some(n => n.lesson_id === l.id) ? ' · 📝' : ''}</td></tr>`).join('')}</table></section>
       <section class="card"><h3>📝 Нотатки вчителя</h3>${d.notes.map(n => `<div class="note-item"><a href="#" data-cell="${n.lesson_id}"><b>${esc(n.lesson_title || 'Урок')}</b></a> <small class="muted">${fmtDate(n.updated_at, true)}</small><div class="note-text">${esc(n.text)}</div></div>`).join('') || '<p class="muted">Поки немає. Нотатку можна записати на уроці (клік по учню) або в журналі (клік по клітинці).</p>'}</section>
       <section class="card"><h3>Оцінки</h3>${d.grades.map(g => `<div class="grade-row"><span class="grade">${esc(g.value)}</span> ${esc(g.kind)} ${g.lesson_title ? '— ' + esc(g.lesson_title) : ''} <small class="muted">${fmtDate(g.created_at)} ${esc(g.comment)}</small></div>`).join('') || '<p class="muted">немає</p>'}</section>
       <section class="card"><h3>Відвідування</h3><table class="tbl compact">${d.attendance.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.title || '')}</td><td>${{ present: '✅ був', late: '⏰ запізнився', absent: '❌ відсутній' }[a.status]}</td></tr>`).join('') || '<tr><td class="muted">немає записів</td></tr>'}</table></section>
       <section class="card"><h3>Де сидів і з ким</h3><table class="tbl compact">${d.seats.map(s => `<tr><td>${fmtDate(s.date)}</td><td>ПК ${s.computer_no}</td><td>${s.was_driver ? '⌨️ за клавіатурою' : '🧭 штурман'}</td><td class="muted">${esc(s.mates || 'сам')}</td></tr>`).join('') || '<tr><td class="muted">немає</td></tr>'}</table></section>
       <section class="card"><h3>Входи в систему</h3><table class="tbl compact">${d.logins.map(l => `<tr><td>${fmtDate(l.at, true)}</td><td>${l.place === 'home' ? '🏠 вдома' : '🏫 ПК ' + l.computer_no + (l.host ? ' · ' + esc(l.host) : '')}</td><td class="muted">${esc(l.client)} ${esc(l.ip || '')}</td></tr>`).join('')}</table></section>
     </div>`, '#/');
+  $('#prog').onclick = () => {
+    const m = modal(`<h3>📚 Програма і форма навчання: ${esc(d.student.name)}</h3>${programFields(d.student, d.courses, d.cls)}
+      <div class="row"><button class="btn primary" id="psv">Зберегти</button></div>`);
+    $('#psv', m.el).onclick = async () => { await put('/students/' + d.student.id, programValues(m.el)); m.close(); toast('Збережено. Учень бачить нову програму після оновлення сторінки.', 'ok', 5000); render(); };
+  };
   $$('[data-cell]', main).forEach(a => a.onclick = e => { e.preventDefault(); const l = d.lessons.find(x => x.id === +a.dataset.cell); cellDialog({ id: d.student.id, name: d.student.name }, l, l.status, d.grades.filter(g => g.lesson_id === l.id), render, d.cls?.id, d.notes.find(n => n.lesson_id === l.id), render); });
 }
 
@@ -260,7 +285,10 @@ async function folderPage(id, lessonId) {
 async function coursesPage() {
   const courses = await api('/courses');
   const main = shellFn(`<div class="page-head"><h1>📚 Навчальні програми</h1><button class="btn primary" id="add">+ Курс</button></div>
-    <div class="cards">${courses.map(c => `<a class="card class-card" href="#/course/${c.id}"><h2>${esc(c.title)}</h2></a>`).join('')}</div>`, '#/courses');
+    <p class="hint"><b>Загальна програма</b> призначається класу. Для учнів на <b>індивідуальній чи сімейній формі</b> (або кому потрібно легше) створіть <b>індивідуальну</b>: відкрийте загальну програму → «📋 Копія для індивідуальної програми», приберіть зайві теми, спростіть кроки — і призначте її учню (сторінка класу → ✏️ або профіль учня).</p>
+    <div class="cards">${courses.map(c => `<a class="card class-card course-card" href="#/course/${c.id}"><h2>${esc(c.title)}</h2>
+      <p class="muted small">${c.lessons} урок.${c.classes ? ` · 🏫 ${esc(c.classes)}` : ''}</p>
+      ${c.individual ? `<p class="small"><span class="prog-ind">👤 індивідуальна</span> ${esc(c.individual_names || '')}${c.individual > 6 ? '…' : ''}</p>` : ''}</a>`).join('')}</div>`, '#/courses');
   $('#add', main).onclick = async () => { const t = prompt('Назва курсу (напр. «Інформатика. 7 клас»)'); if (t) { const r = await api('/courses', { body: { title: t } }); location.hash = '#/course/' + r.id; } };
 }
 
@@ -272,7 +300,7 @@ async function coursePage(id) {
       <label>Назва курсу<input id="ct" value="${esc(c.title)}"></label>
       <label>Опис (для учнів)<textarea id="cd" rows="2">${esc(c.description)}</textarea></label>
       <label>Критерії оцінювання (Markdown, бачать учні)<textarea id="ccr" rows="8">${esc(c.criteria)}</textarea></label>
-      <div class="row"><button class="btn primary" id="svc">Зберегти</button><button class="btn danger ghost" id="dlc">Видалити курс</button></div>
+      <div class="row"><button class="btn primary" id="svc">Зберегти</button><button class="btn" id="cpc" title="Копія з усіма темами, уроками, кроками, конспектами й файлами — основа для індивідуальної програми">📋 Копія для індивідуальної програми</button><button class="btn danger ghost" id="dlc">Видалити курс</button></div>
     </section>
     <div class="page-head"><h2>Розділи та уроки</h2><button class="btn primary" id="addu">+ Розділ (тема)</button></div>
     ${c.units.map((u, i) => `<section class="card unit-edit" data-u="${u.id}">
@@ -285,6 +313,12 @@ async function coursePage(id) {
       <button class="btn sm primary" data-addl="${u.id}">+ Урок</button>
     </section>`).join('')}`, '#/courses');
   $('#svc', main).onclick = async () => { await put('/courses/' + id, { title: $('#ct').value, description: $('#cd').value, criteria: $('#ccr').value }); toast('Збережено'); };
+  $('#cpc', main).onclick = async () => {
+    const t = prompt('Назва нової програми (напр. «Інформатика 6 — індивідуальна, Петренко»)', c.title + ' (індивідуальна)'); if (!t) return;
+    const r = await api(`/courses/${id}/copy`, { body: { title: t } });
+    toast('Програму скопійовано. Приберіть зайві теми й спростіть завдання, потім призначте її учню.', 'ok', 8000);
+    location.hash = '#/course/' + r.id;
+  };
   $('#dlc', main).onclick = async () => { if (confirm('Видалити курс з усіма уроками?')) { await del('/courses/' + id); location.hash = '#/courses'; } };
   $('#addu', main).onclick = async () => { const t = prompt('Назва теми'); if (t) { await api('/units', { body: { course_id: +id, title: t } }); render(); } };
   $$('[data-svu]', main).forEach(b => b.onclick = async () => {
@@ -314,7 +348,20 @@ async function lessonEditor(id) {
         <label>💡 Навіщо це мені (зв'язок з життям)<textarea id="wh" rows="2">${esc(l.why)}</textarea></label>
       </div>
       <label>✅ Критерії успіху — кожен з нового рядка «Я можу…» (учні оцінюють себе за ними)<textarea id="sc" rows="3">${esc(l.success_criteria)}</textarea></label>
-      <label>📖 Короткий конспект / теорія (Markdown: **жирний**, \`код\`, списки, ![](посилання на зображення))<textarea id="th" rows="5">${esc(l.theory)}</textarea></label>
+    </section>
+    <section class="card notes-ed">
+      <h3>📖 Конспект уроку</h3>
+      <p class="hint">Для самостійного навчання: учні, які пропустили урок, працюють удома, навчаються на індивідуальній чи сімейній формі. Конспект — це <b>файли</b> (Word, PDF, презентація) і/або <b>текст</b> нижче. Учні відкривають його прямо в браузері, позначають «прочитано» і перевіряють себе питаннями уроку (розділ «🧠 Питання» нижче).</p>
+      <div class="mat-ed">${l.materials.filter(m => m.kind === 'notes').map(m => `<div class="mat-row"><span>${notesIcon(m)} <a href="#" data-nview="${m.id}">${esc(m.title)}</a>${/\.(pptx?|ppsx?|odp)$/i.test(m.filename || '') && !m.view_url ? ' <small class="muted">(учні бачать текст і картинки слайдів)</small>' : ''}</span><button class="btn sm ghost" data-delm="${m.id}">🗑</button></div>`).join('')}</div>
+      <form id="nff" class="row wrap"><label class="btn">📎 Додати файл конспекту: Word, PDF, презентація<input type="file" name="file" accept=".docx,.doc,.odt,.rtf,.pdf,.pptx,.ppt,.ppsx,.odp,.txt,.md" hidden id="nffile"></label>
+        <span class="hint">Можна кілька файлів, напр. презентація з уроку + опорний конспект у Word.</span></form>
+      <div class="row wrap notes-tools"><b>Текст конспекту</b>
+        <button class="btn sm" id="ntpl">📝 Шаблон</button>
+        <label class="btn sm">📥 З Word у текст<input type="file" id="nimp" accept=".docx,.txt,.md" hidden></label>
+        <label class="btn sm">🖼 Зображення<input type="file" id="nimg" accept="image/*" hidden></label>
+        <button class="btn sm ghost" id="nprev">👁 Як бачать учні</button></div>
+      <textarea id="th" rows="12" placeholder="## Основні поняття&#10;…&#10;&#10;Markdown: **жирний**, *курсив*, списки «- », таблиці, зображення ![](адреса). Скриншот можна вставити Ctrl+V.">${esc(l.theory)}</textarea>
+      <div id="nprevbox" class="theory notes-preview" hidden></div>
     </section>
     <section class="card">
       <div class="page-head"><h3>📋 Інструкційна картка (кроки практичної роботи)</h3>
@@ -336,7 +383,7 @@ async function lessonEditor(id) {
     </section>
     <section class="card">
       <h3>📎 Матеріали: презентація, відео, зображення, файли</h3>
-      <div class="mat-ed">${l.materials.filter(m => m.kind !== 'worklink').map(m => `<div class="mat-row"><span>${{ presentation: '📽', card: '📋', video: '🎬', image: '🖼', file: '📎', link: '🔗', workfile: '📂' }[m.kind] || '📎'} <a href="${esc(m.url)}" target="_blank">${esc(m.title)}</a></span><button class="btn sm ghost" data-delm="${m.id}">🗑</button></div>`).join('') || '<p class="muted">Немає матеріалів</p>'}</div>
+      <div class="mat-ed">${l.materials.filter(m => m.kind !== 'worklink' && m.kind !== 'notes').map(m => `<div class="mat-row"><span>${{ presentation: '📽', card: '📋', video: '🎬', image: '🖼', file: '📎', link: '🔗', workfile: '📂' }[m.kind] || '📎'} <a href="${esc(m.url)}" target="_blank">${esc(m.title)}</a></span><button class="btn sm ghost" data-delm="${m.id}">🗑</button></div>`).join('') || '<p class="muted">Немає матеріалів</p>'}</div>
       <form id="upf" class="row wrap">
         <select name="kind"><option value="">Тип: авто</option><option value="presentation">📽 Презентація (PDF — для демонстрації)</option><option value="card">📋 Інструкційна картка</option><option value="video">🎬 Відео</option><option value="image">🖼 Зображення</option><option value="file">📎 Файл (лише для перегляду)</option><option value="workfile">📂 Файл для роботи — копіюється в папку учня</option></select>
         <input name="title" placeholder="Назва (необов'язково)"><input type="file" name="file" required>
@@ -440,6 +487,41 @@ async function lessonEditor(id) {
   };
   $('#lnk').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await put('/lessons/' + id, collect()); await api(`/lessons/${id}/materials`, { body: { url: f.get('url'), title: f.get('title'), kind: 'link' } }); render(); };
   $$('[data-delm]').forEach(b => b.onclick = async () => { if (confirm('Видалити матеріал?')) { await del('/materials/' + b.dataset.delm); render(); } });
+  // ---- конспект ----
+  const th = $('#th');
+  const insertAt = text => { const p = th.selectionStart ?? th.value.length; th.value = th.value.slice(0, p) + text + th.value.slice(p); th.focus(); };
+  $$('[data-nview]').forEach(a => a.onclick = e => { e.preventDefault(); openNotesFile(l.materials.find(m => m.id === +a.dataset.nview)); });
+  $('#nffile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    await put('/lessons/' + id, collect());
+    toast(`Завантаження «${f.name}»…${/\.(pptx?|odp|ppsx?|doc|odt|rtf)$/i.test(f.name) ? ' Презентацію перетворюю для перегляду в браузері — це може тривати до хвилини.' : ''}`, 'info', 8000);
+    const fd = new FormData(); fd.append('file', f);
+    const r = await api(`/lessons/${id}/notes-file`, { body: fd });
+    if (/\.(pptx?|ppsx?|odp)$/i.test(f.name) && !r.converted) toast('На сервері немає LibreOffice — учні бачитимуть текст і картинки слайдів. Щоб показувати слайди повністю, збережіть презентацію як PDF або встановіть LibreOffice на ПК-сервер.', 'info', 10000);
+    else toast('Файл конспекту додано ✓', 'ok');
+    render();
+  };
+  $('#ntpl').onclick = () => {
+    if (th.value.trim() && !confirm('Додати шаблон у кінець конспекту?')) return;
+    th.value = (th.value.trim() ? th.value.trim() + '\n\n' : '') + `## Основні поняття\n- **Термін** — пояснення простими словами.\n\n## Як це зробити\n1. …\n2. …\n\n## Приклад\n…\n\n## Запам'ятай\n> Головна думка уроку одним реченням.\n\n## Перевір себе\n- Питання для самоперевірки?`;
+    th.focus();
+  };
+  $('#nimp').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f);
+    const r = await api(`/lessons/${id}/import-notes`, { body: fd });
+    if (th.value.trim() && !confirm('Конспект уже містить текст. Додати текст з файлу в кінець?')) return;
+    th.value = (th.value.trim() ? th.value.trim() + '\n\n' : '') + r.markdown;
+    toast('Текст з файлу додано. Перевірте й збережіть урок.', 'ok', 6000);
+  };
+  const upImg = async f => { const fd = new FormData(); fd.append('file', f, f.name || 'зображення.png'); const r = await api('/upload-media', { body: fd }); insertAt(`\n![](${r.url})\n`); };
+  $('#nimg').onchange = e => e.target.files[0] && upImg(e.target.files[0]);
+  th.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); upImg(f); } });
+  $('#nprev').onclick = () => {
+    const box = $('#nprevbox'); const on = box.hidden;
+    box.hidden = !on; th.hidden = on; $('#nprev').textContent = on ? '✏️ Редагувати' : '👁 Як бачать учні';
+    if (on) box.innerHTML = md(th.value) || '<p class="muted">Конспект порожній</p>';
+  };
 }
 
 // =====================================================================
@@ -862,7 +944,7 @@ async function journalPage(classId) {
         <small>${(sessByLesson[l.id] || []).map(s => s.status === 'cancelled' ? `<span title="${esc(s.cancel_reason || '')}">🚨${fmtDate(s.date).slice(0, 5)}</span>` : fmtDate(s.date).slice(0, 5)).join(' ')}</small></th>`).join('')}</tr></thead>
       <tbody>${J.students.map(st => {
         const gr = Object.values(J.grades[st.id] || {}).flat().map(g => parseFloat(g.value)).filter(x => !isNaN(x));
-        return `<tr><td class="sticky"><a href="#/student/${st.id}">${esc(st.name)}</a> <a class="folder-link" href="#/folder/${st.id}" title="Папка учня — документи з його комп'ютера">📂</a></td>
+        return `<tr><td class="sticky"><a href="#/student/${st.id}">${esc(st.name)}</a>${st.course_id || (st.study_form && st.study_form !== 'class') ? ` <span class="prog-ind sm" title="${esc((st.course_title ? 'Індивідуальна програма: ' + st.course_title : 'Програма класу') + (st.study_form && st.study_form !== 'class' ? ' · форма: ' + FORMS[st.study_form] : '') + (st.course_id ? ' — оцінки за неї в профілі учня' : ''))}">👤</span>` : ''} <a class="folder-link" href="#/folder/${st.id}" title="Папка учня — документи з його комп'ютера">📂</a></td>
         ${J.lessons.map(l => { const c = J.cells[st.id][l.id]; const S = STATES[c.state]; const g = (J.grades[st.id]?.[l.id] || []);
           return `<td class="cell ${S.cls}" data-s="${st.id}" data-l="${l.id}" title="${esc(S.label)}${c.total ? ` · сам ${c.self}, у групі ${c.group} з ${c.total}` : ''}">${S.icon}${c.home ? '<sup>🏠</sup>' : ''}${c.files?.length ? '<sup title="Є файли">📎</sup>' : ''}${J.notes?.[st.id]?.[l.id] ? `<sup class="note-mark" title="${esc(J.notes[st.id][l.id].text)}">📝</sup>` : ''}${g.length ? `<b class="g">${g.map(x => esc(x.value)).join(',')}</b>` : ''}</td>`; }).join('')}
         <td class="muted">${st.driver}/${st.seated}</td><td><b>${gr.length ? (gr.reduce((a, b) => a + b, 0) / gr.length).toFixed(1) : ''}</b></td></tr>`; }).join('')}</tbody>

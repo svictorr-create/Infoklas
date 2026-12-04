@@ -1,5 +1,5 @@
 // Режим демонстрації: презентація (PDF/зображення/відео), трансляція екрана вчителя (WebRTC), блокування "Увага!"
-import { state, api, $, esc } from './core.js';
+import { state, api, $, esc, modal } from './core.js';
 
 const RTC_CFG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -29,6 +29,33 @@ export async function renderPdfPage(container, url, page) {
   container.replaceChildren(canvas);
   return doc.numPages;
 }
+// ---------- Файли конспекту (Word, PDF, презентація) ----------
+export const notesIcon = m => /\.pdf$/i.test(m.filename || m.url) ? '📕' : /\.(pptx?|ppsx?|odp)$/i.test(m.filename || m.url) ? '📽' : /\.(docx?|odt|rtf)$/i.test(m.filename || m.url) ? '📝' : '📄';
+// Усі сторінки PDF одна під одною — як документ, який гортають
+export async function renderPdfAll(container, url) {
+  const doc = await loadPdf(url);
+  container.innerHTML = '';
+  const w = Math.min(container.clientWidth || 900, 1100);
+  for (let n = 1; n <= Math.min(doc.numPages, 120); n++) {
+    const p = await doc.getPage(n);
+    const vp0 = p.getViewport({ scale: 1 });
+    const vp = p.getViewport({ scale: w / vp0.width * (window.devicePixelRatio || 1) });
+    const c = document.createElement('canvas');
+    c.width = vp.width; c.height = vp.height; c.className = 'pdf-page';
+    container.append(c);
+    await p.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  }
+  return doc.numPages;
+}
+export function openNotesFile(m) {
+  const pdf = /\.pdf$/i.test(m.filename || m.url) ? m.url : m.view_url;
+  const dl = `<a class="btn sm ghost" href="${esc(m.url)}" download>⬇ Завантажити файл</a>`;
+  const w = modal(`<div class="page-head"><h3>${notesIcon(m)} ${esc(m.title)}</h3>${dl}</div>
+    ${pdf ? '<div class="notes-pdf" id="npdf"><p class="muted">Завантаження…</p></div>' : `<iframe class="notes-frame" src="/api/materials/${m.id}/view" sandbox="allow-same-origin"></iframe>`}`, { wide: true });
+  if (pdf) renderPdfAll($('#npdf', w.el), pdf).catch(() => { $('#npdf', w.el).innerHTML = '<p class="muted">Не вдалося показати файл — завантажте його кнопкою вгорі.</p>'; });
+  return w;
+}
+
 // Сторінка PDF як картинка (JPEG) для телевізорів класу: їм не потрібен PDF.js
 export async function pdfPageImage(url, page, maxW = 1920, maxH = 1080) {
   const doc = await loadPdf(url);

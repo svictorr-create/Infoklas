@@ -1,6 +1,6 @@
 // Кабінет учня
 import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber } from './core.js';
-import { initStudentDemo, applyMode, alongStepId } from './demo.js';
+import { initStudentDemo, applyMode, alongStepId, openNotesFile, notesIcon } from './demo.js';
 window.addEventListener('infoklas:along', () => drawSteps());
 
 let shellFn = null;
@@ -96,7 +96,7 @@ async function homePage() {
   const main = shellFn(`
     <div class="hello">
       <h1>Привіт, ${esc(d.me.name.split(' ')[1] || d.me.name)}! 👋</h1>
-      <p class="muted">${esc(d.cls?.name || '')} · ${esc(d.course?.title || 'курс ще не призначено')}</p>
+      <p class="muted">${esc(d.cls?.name || '')} · ${esc(d.course?.title || 'курс ще не призначено')}${d.course?.individual ? ' · <b>👤 моя індивідуальна програма</b>' : ''}</p>
     </div>
     ${s ? `<div class="now-card">
         <div><div class="label">🔴 Зараз урок</div><h2>${esc(s.title || '')}</h2>
@@ -128,6 +128,7 @@ async function homePage() {
           <ol class="lessons">${u.lessons.map(l => `
             <li class="${STATES[l.status?.state || 'none'].cls}"><a href="#/lesson/${l.id}">
               ${stateBadge(l.status)} <span class="lt">${esc(l.title)}</span>
+              ${l.notes_read ? '<span class="mini-prog" title="Конспект прочитано">📖</span>' : ''}
               ${l.status?.total ? `<span class="mini-prog" title="Виконано кроків">${l.status.self + l.status.group}/${l.status.total}</span>` : ''}
               ${l.objectives ? `<small>Навчишся: ${esc(l.objectives)}</small>` : ''}</a></li>`).join('')}</ol>
         </section>`).join('')}
@@ -158,8 +159,16 @@ async function lessonPage(id) {
       ${l.why ? `<div class="goal"><div class="gi">💡</div><div><b>Навіщо це мені</b><p>${esc(l.why)}</p></div></div>` : ''}
       ${crit.length ? `<div class="goal"><div class="gi">✅</div><div><b>Критерії успіху — я зможу:</b><ul>${crit.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div></div>` : ''}
     </section>
-    ${l.theory || l.materials.length ? `<details class="card" ${l.steps.some(s => s.done) ? '' : 'open'}><summary><h3>📖 Матеріали уроку</h3></summary>
-      <div class="theory">${md(l.theory)}</div>
+    ${l.theory || l.notes_files?.length ? `<details class="card notes-card" id="notes" ${l.place === 'home' && !l.steps.some(s => s.done) ? 'open' : ''}>
+      <summary><h3>📖 Конспект уроку</h3>${l.notes_read ? '<span class="ok-text small">✓ прочитано</span>' : ''}</summary>
+      ${l.notes_files?.length ? `<div class="notes-files">${l.notes_files.map(m => `<button class="btn notes-file" data-nf="${m.id}">${notesIcon(m)} ${esc(m.title)}</button>`).join('')}</div>` : ''}
+      ${l.theory ? `<div class="theory" id="theory">${md(l.theory)}</div>` : ''}
+      <div class="row wrap notes-actions">
+        <button class="btn ${l.notes_read ? '' : 'primary'}" id="nread">${l.notes_read ? '✓ Конспект прочитано' : '✅ Я прочитав(ла) конспект'}</button>
+        ${l.check?.length ? `<button class="btn" id="ncheck">🧠 Перевір себе (${l.check.length})</button>` : ''}
+        ${l.theory && !state.kiosk ? '<button class="btn ghost" id="nprint">🖨 Друк</button>' : ''}</div>
+      <div id="checkbox"></div></details>` : ''}
+    ${l.materials.length ? `<details class="card" ${l.steps.some(s => s.done) ? '' : 'open'}><summary><h3>📎 Матеріали уроку</h3></summary>
       <div class="materials">${l.materials.map(materialHtml).join('')}</div></details>` : ''}
     ${l.links?.length ? `<section class="card"><h3>🔗 Посилання від вчителя</h3>${l.links.map(k => `<div class="link-row"><button class="btn sm" data-url="${k.id}">Відкрити</button> <b>${esc(k.title || '')}</b> <span class="muted small" style="word-break:break-all">${esc(k.url)}</span> <small class="muted">${fmtDate(k.created_at, true)}</small></div>`).join('')}</section>` : ''}
     <section class="card" id="workbox"></section>
@@ -178,6 +187,22 @@ async function lessonPage(id) {
     <section class="card" id="finish"></section>
     ${l.homework_list?.length ? `<section class="card"><h3>🏠 Домашнє завдання</h3>${l.homework_list.map(h => `<div class="hw-row">${md(h.text)}${h.due ? `<span class="due">до ${fmtDate(h.due)}</span>` : ''} ${h.submitted ? '<span class="ok-text">✓ здано</span>' : `<a href="#/homework">Здати →</a>`}</div>`).join('')}</section>` : ''}
   `, '');
+  // ---- конспект ----
+  $$('[data-nf]').forEach(b => b.onclick = () => openNotesFile(l.notes_files.find(m => m.id === +b.dataset.nf)));
+  $('#nread')?.addEventListener('click', async () => {
+    const read = !l.notes_read;
+    await api(`/lessons/${l.id}/notes-read`, { body: { read } });
+    l.notes_read = read ? new Date().toISOString() : null;
+    $('#nread').textContent = read ? '✓ Конспект прочитано' : '✅ Я прочитав(ла) конспект';
+    $('#nread').classList.toggle('primary', !read);
+    if (read) toast('Чудово! Тепер виконай практичну роботу 💪' + (l.check?.length ? ' Або спершу перевір себе 🧠' : ''), 'ok', 5000);
+  });
+  $('#ncheck')?.addEventListener('click', () => selfCheck(l));
+  $('#nprint')?.addEventListener('click', () => {
+    const w = window.open('', '_blank'); if (!w) return;
+    w.document.write(`<!doctype html><meta charset="utf-8"><title>${esc(l.title)}</title><style>body{font:15px/1.6 system-ui,sans-serif;max-width:800px;margin:20px auto;color:#111}img{max-width:100%}</style><h1>${esc(l.title)}</h1>${$('#theory').innerHTML}`);
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  });
   $('#showall').onchange = e => { showAll = e.target.checked; localStorage.setItem('showAllSteps', showAll ? '1' : '0'); drawSteps(); };
   $('#pin').onclick = openPinned;
   $$('[data-url]').forEach(b => b.onclick = () => {
@@ -194,6 +219,30 @@ async function lessonPage(id) {
     sync = setInterval(() => { if (cur?.id === l.id) sendFolderResults('quiet').then(n => n && drawWork()).catch(() => {}); }, 60000);
   }
   onLeave(() => { cur = null; if (sync) clearInterval(sync); });
+}
+// 🧠 Перевір себе: питання уроку по одному, одразу з поясненням (зараховується в тренування)
+function selfCheck(l) {
+  const box = $('#checkbox'); let i = 0, right = 0;
+  const show = () => {
+    if (i >= l.check.length) {
+      box.innerHTML = `<div class="check-q"><h4>${right === l.check.length ? '🎉' : right >= l.check.length / 2 ? '👍' : '📖'} Правильно: ${right} з ${l.check.length}</h4>
+        <p>${right === l.check.length ? 'Ти добре зрозумів(ла) тему!' : 'Перечитай конспект ще раз — і спробуй знову.'}</p><button class="btn" id="cagain">🔄 Ще раз</button></div>`;
+      $('#cagain').onclick = () => { i = 0; right = 0; show(); };
+      return;
+    }
+    const q = l.check[i];
+    box.innerHTML = `<div class="check-q"><small class="muted">Питання ${i + 1} з ${l.check.length}</small><h4>${md(q.text)}</h4>
+      ${q.options.map((o, k) => `<button class="btn opt" data-k="${k}">${esc(o)}</button>`).join('')}<div id="cres"></div></div>`;
+    $$('.opt', box).forEach(b => b.onclick = async () => {
+      $$('.opt', box).forEach(x => { x.disabled = true; });
+      const r = await api('/training/answer', { body: { question_id: q.id, choice: +b.dataset.k } });
+      if (r.correct) right++;
+      b.classList.add(r.correct ? 'ok' : 'bad'); $$('.opt', box)[r.correct_index]?.classList.add('ok');
+      $('#cres', box).innerHTML = `<p>${r.correct ? '✅ Правильно!' : '❌ Ні.'} ${r.explain ? esc(r.explain) : ''}</p><button class="btn primary" id="cnext">${i + 1 < l.check.length ? 'Далі →' : 'Результат'}</button>`;
+      $('#cnext').onclick = () => { i++; show(); };
+    });
+  };
+  show(); box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 async function reloadLesson() {
   if (!cur) return;

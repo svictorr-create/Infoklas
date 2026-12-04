@@ -141,7 +141,10 @@ app.post('/api/me/password', auth, teacher, h(req => {
 // Допоміжні функції домену
 // ======================================================================
 const activeSession = classId => get("SELECT * FROM sessions WHERE class_id=? AND status='active' ORDER BY id DESC LIMIT 1", classId);
-const studentsOf = classId => all("SELECT id, name, login, pw_plain, pin, active FROM users WHERE role='student' AND class_id=? ORDER BY name", classId);
+const studentsOf = classId => all("SELECT id, name, login, pw_plain, pin, active, course_id, study_form FROM users WHERE role='student' AND class_id=? ORDER BY name", classId);
+// Програма учня: індивідуальна (якщо призначена) або програма його класу
+const courseIdOf = userId => get('SELECT COALESCE(u.course_id, c.course_id) cid FROM users u LEFT JOIN classes c ON c.id=u.class_id WHERE u.id=?', userId)?.cid || null;
+const STUDY_FORMS = { class: 'класна', individual: 'індивідуальна', family: 'сімейна (домашня)', external: 'екстернат' };
 const stepsOf = lessonId => all('SELECT * FROM steps WHERE lesson_id=? ORDER BY position, id', lessonId);
 
 function notifyTeachers(text, link) {
@@ -239,7 +242,8 @@ const lessonIdsOfCourse = courseId => all(`SELECT l.id FROM lessons l JOIN units
 
 function canSeeLesson(user, lessonId) {
   if (user.role === 'teacher') return true;
-  return !!get(`SELECT 1 FROM lessons l JOIN units u ON u.id=l.unit_id JOIN classes c ON c.course_id=u.course_id WHERE l.id=? AND c.id=?`, lessonId, user.class_id);
+  return !!get(`SELECT 1 FROM lessons l JOIN units u ON u.id=l.unit_id JOIN users me ON me.id=?
+    LEFT JOIN classes c ON c.id=me.class_id WHERE l.id=? AND (u.course_id=c.course_id OR u.course_id=me.course_id)`, user.id, lessonId);
 }
 
 function saveDataUrl(dataUrl, sub = 'screens') {
@@ -310,6 +314,8 @@ app.post('/api/classes/:id/students', auth, teacher, h(req => {
 }));
 app.put('/api/students/:id', auth, teacher, h(req => {
   const { name, login, class_id, active } = req.body;
+  if ('course_id' in req.body) run("UPDATE users SET course_id=? WHERE id=? AND role='student'", req.body.course_id ? +req.body.course_id : null, req.params.id);
+  if (req.body.study_form && STUDY_FORMS[req.body.study_form]) run("UPDATE users SET study_form=? WHERE id=? AND role='student'", req.body.study_form, req.params.id);
   if (login && get('SELECT 1 FROM users WHERE login=? AND id<>?', login, req.params.id)) bad('Такий логін уже існує');
   run("UPDATE users SET name=COALESCE(?,name), login=COALESCE(?,login), class_id=COALESCE(?,class_id), active=COALESCE(?,active) WHERE id=? AND role='student'",
     name ?? null, login ?? null, class_id ?? null, active ?? null, req.params.id);
@@ -337,9 +343,35 @@ app.get('/api/logins', auth, teacher, h(req => all(`SELECT l.*, u.name, c.name c
 // ======================================================================
 // Курси, розділи, уроки, кроки, матеріали
 // ======================================================================
-app.get('/api/courses', auth, teacher, h(() => all('SELECT id, title FROM courses ORDER BY title')));
+app.get('/api/courses', auth, teacher, h(() => all(`SELECT c.id, c.title, c.description,
+  (SELECT GROUP_CONCAT(name, ', ') FROM classes WHERE course_id=c.id) classes,
+  (SELECT COUNT(*) FROM users WHERE role='student' AND course_id=c.id) individual,
+  (SELECT GROUP_CONCAT(name, ', ') FROM (SELECT name FROM users WHERE role='student' AND course_id=c.id ORDER BY name LIMIT 6)) individual_names,
+  (SELECT COUNT(*) FROM lessons l JOIN units u ON u.id=l.unit_id WHERE u.course_id=c.id) lessons
+  FROM courses c ORDER BY c.title`)));
+// Копія програми — основа для індивідуальної: прибрати зайві теми, спростити завдання
+app.post('/api/courses/:id/copy', auth, teacher, h(req => {
+  const src = get('SELECT * FROM courses WHERE id=?', req.params.id); if (!src) bad('Програму не знайдено');
+  const title = String(req.body.title || '').trim() || src.title + ' (індивідуальна)';
+  const lcols = all('PRAGMA table_info(lessons)').map(c => c.name).filter(n => n !== 'id' && n !== 'unit_id');
+  let newId;
+  tx(() => {
+    newId = run('INSERT INTO courses(title,description,criteria) VALUES(?,?,?)', title, src.description, src.criteria).lastInsertRowid;
+    for (const u of all('SELECT * FROM units WHERE course_id=? ORDER BY position, id', src.id)) {
+      const uid = run('INSERT INTO units(course_id,position,title,goal,why) VALUES(?,?,?,?,?)', newId, u.position, u.title, u.goal, u.why).lastInsertRowid;
+      for (const l of all('SELECT * FROM lessons WHERE unit_id=? ORDER BY position, id', u.id)) {
+        const lid = run(`INSERT INTO lessons(unit_id,${lcols.join(',')}) VALUES(?,${lcols.map(() => '?').join(',')})`, uid, ...lcols.map(c => l[c])).lastInsertRowid;
+        for (const s of stepsOf(l.id)) run('INSERT INTO steps(lesson_id,position,text) VALUES(?,?,?)', lid, s.position, s.text);
+        for (const q of all('SELECT * FROM questions WHERE lesson_id=?', l.id)) run('INSERT INTO questions(lesson_id,text,options,correct,explain) VALUES(?,?,?,?,?)', lid, q.text, q.options, q.correct, q.explain);
+        // файли спільні (той самий файл на диску) — видалення матеріалу в копії файл не видаляє
+        for (const m of all('SELECT * FROM materials WHERE lesson_id=?', l.id)) run('INSERT INTO materials(lesson_id,kind,title,filename,url,mime,view_url) VALUES(?,?,?,?,?,?,?)', lid, m.kind, m.title, m.filename, m.url, m.mime, m.view_url || null);
+      }
+    }
+  });
+  return { id: newId, title };
+}));
 app.get('/api/courses/:id', auth, h(req => {
-  if (req.user.role !== 'teacher' && !get('SELECT 1 FROM classes WHERE id=? AND course_id=?', req.user.class_id, req.params.id)) bad('Немає доступу');
+  if (req.user.role !== 'teacher' && +req.params.id !== courseIdOf(req.user.id) && !get('SELECT 1 FROM classes WHERE id=? AND course_id=?', req.user.class_id, req.params.id)) bad('Немає доступу');
   return courseTree(req.params.id);
 }));
 app.post('/api/courses', auth, teacher, h(req => ({ id: run('INSERT INTO courses(title,description,criteria) VALUES(?,?,?)', req.body.title, req.body.description || '', req.body.criteria || '').lastInsertRowid })));
@@ -377,6 +409,8 @@ app.get('/api/lessons/:id', auth, h(req => {
     const prog = Object.fromEntries(all('SELECT * FROM progress WHERE student_id=? AND step_id IN (SELECT id FROM steps WHERE lesson_id=?)', me, id).map(p => [p.step_id, p]));
     l.steps.forEach(s => { s.done = prog[s.id] || null; });
     l.my = get('SELECT finished_at, self_assess, reflection, mastery FROM lesson_status WHERE student_id=? AND lesson_id=?', me, id) || {};
+    l.notes_read = get('SELECT read_at FROM notes_read WHERE student_id=? AND lesson_id=?', me, id)?.read_at || null;
+    l.check = all('SELECT id, text, options FROM questions WHERE lesson_id=? ORDER BY id', id).map(q => ({ id: q.id, text: q.text, options: JSON.parse(q.options) }));
     l.homework_list = all('SELECT h.*, (SELECT id FROM submissions s WHERE s.homework_id=h.id AND s.student_id=?) submitted FROM homework h WHERE class_id=? AND lesson_id=?', me, req.user.class_id, id);
     const sess = activeSession(req.user.class_id);
     if (sess && sess.lesson_id === id && req.pc) {
@@ -386,7 +420,8 @@ app.get('/api/lessons/:id', auth, h(req => {
     l.place = sess && sess.lesson_id === id && req.pc ? 'class' : 'home';
     l.workfiles = l.materials.filter(m => m.kind === 'workfile');
     l.worklinks = l.materials.filter(m => m.kind === 'worklink');
-    l.materials = l.materials.filter(m => m.kind !== 'workfile' && m.kind !== 'worklink');
+    l.notes_files = l.materials.filter(m => m.kind === 'notes');
+    l.materials = l.materials.filter(m => m.kind !== 'workfile' && m.kind !== 'worklink' && m.kind !== 'notes');
     // правило ШІ: на уроці в класі — як вирішив вчитель зараз, вдома — як у налаштуваннях уроку
     l.ai = AI.norm(sess && sess.lesson_id === id ? aiPolicyOf(sess) : l.ai_policy);
     l.ai_info = AI.LEVELS[l.ai];
@@ -427,6 +462,160 @@ app.put('/api/lessons/:id', auth, teacher, h(req => {
   return { ok: true };
 }));
 app.delete('/api/lessons/:id', auth, teacher, h(req => { run('DELETE FROM lessons WHERE id=?', req.params.id); return { ok: true }; }));
+
+// ---------- Файли конспекту: Word, PDF, презентації ----------
+// Учні переглядають їх у браузері: PDF — сторінками, Word — як веб-сторінку,
+// презентації — PDF-версією (якщо на сервері є LibreOffice) або текстом і картинками слайдів.
+const NOTES_EXT = /\.(pdf|docx?|odt|rtf|pptx?|ppsx?|odp|txt|md)$/i;
+function findSoffice() {
+  const c = [process.env.SOFFICE, 'C:\\Program Files\\LibreOffice\\program\\soffice.exe', 'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
+    '/usr/bin/soffice', '/usr/bin/libreoffice', '/usr/lib/libreoffice/program/soffice', '/opt/libreoffice/program/soffice', '/Applications/LibreOffice.app/Contents/MacOS/soffice'];
+  return c.find(p => p && fs.existsSync(p)) || null;
+}
+function toPdf(file) {
+  const soffice = findSoffice(); if (!soffice) return Promise.resolve(null);
+  const out = path.join(DATA_DIR, 'convert-' + crypto.randomBytes(4).toString('hex'));
+  fs.mkdirSync(out, { recursive: true });
+  const profile = 'file:///' + path.join(DATA_DIR, 'lo-profile').replace(/\\/g, '/').replace(/^\//, '');
+  return new Promise(resolve => {
+    require('child_process').execFile(soffice, ['-env:UserInstallation=' + profile, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', out, file], { timeout: 180000, windowsHide: true }, () => {
+      try {
+        const pdf = fs.readdirSync(out).find(n => /\.pdf$/i.test(n));
+        if (!pdf) return resolve(null);
+        const name = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.pdf`;
+        fs.renameSync(path.join(out, pdf), path.join(UPLOADS, name));
+        resolve('/uploads/' + name);
+      } catch { resolve(null); } finally { fs.rm(out, { recursive: true, force: true }, () => {}); }
+    });
+  });
+}
+// Презентація без LibreOffice: текст і картинки кожного слайда (PPTX — це ZIP з XML)
+async function pptxToHtml(file) {
+  const JSZip = require('jszip');
+  const zip = await JSZip.loadAsync(fs.readFileSync(file));
+  const slides = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => +a.match(/(\d+)\.xml/)[1] - +b.match(/(\d+)\.xml/)[1]);
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const unx = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  let html = '';
+  for (const [i, sl] of slides.entries()) {
+    const xml = await zip.file(sl).async('string');
+    const rels = await zip.file(sl.replace('slides/', 'slides/_rels/') + '.rels')?.async('string') || '';
+    const relMap = Object.fromEntries([...rels.matchAll(/Id="([^"]+)"[^>]*Target="([^"]+)"/g)].map(m => [m[1], m[2]]));
+    const paras = [...xml.matchAll(/<a:p>([\s\S]*?)<\/a:p>/g)].map(p => [...p[1].matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map(t => unx(t[1])).join('')).filter(t => t.trim());
+    const imgs = [];
+    for (const m of xml.matchAll(/r:embed="([^"]+)"/g)) {
+      const target = relMap[m[1]]; if (!target || !/\.(png|jpe?g|gif|bmp|svg)$/i.test(target)) continue;
+      const p = path.posix.normalize(path.posix.join('ppt/slides', target));
+      const f = zip.file(p); if (!f) continue;
+      const ext = p.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
+      imgs.push(`<img src="data:image/${ext === 'svg' ? 'svg+xml' : ext};base64,${await f.async('base64')}">`);
+    }
+    html += `<section class="slide"><div class="sn">Слайд ${i + 1}</div>${paras.map((t, k) => k === 0 ? `<h2>${esc(t)}</h2>` : `<p>${esc(t)}</p>`).join('')}${imgs.join('')}</section>`;
+  }
+  return html || '<p><i>У презентації не знайдено тексту.</i></p>';
+}
+app.post('/api/lessons/:id/notes-file', auth, teacher, upload.single('file'), async (req, res) => {
+  const f = req.file;
+  try {
+    if (!f) throw new Error('Файл не отримано');
+    const name = origName(f);
+    if (!NOTES_EXT.test(name)) { fs.unlinkSync(f.path); throw new Error('Конспект: Word (.docx), PDF, презентація (.pptx, .odp) або текст'); }
+    let view = null, converted = false;
+    if (/\.(pptx?|ppsx?|odp|doc|odt|rtf)$/i.test(name)) { view = await toPdf(f.path); converted = !!view; }
+    const id = run('INSERT INTO materials(lesson_id,kind,title,filename,url,mime,view_url) VALUES(?,?,?,?,?,?,?)', req.params.id, 'notes', req.body.title || name, f.filename, '/uploads/' + f.filename, f.mimetype, view).lastInsertRowid;
+    res.json({ id, converted, soffice: !!findSoffice() });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// Перегляд файлу конспекту (для учня й вчителя)
+app.get('/api/materials/:id/view', auth, async (req, res) => {
+  try {
+    const m = get('SELECT * FROM materials WHERE id=?', req.params.id);
+    if (!m || !canSeeLesson(req.user, m.lesson_id)) return res.status(404).send('Не знайдено');
+    const file = m.filename ? path.join(UPLOADS, m.filename) : null;
+    if (!file || !fs.existsSync(file)) return res.status(404).send('Файл не знайдено');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data: 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'");
+    const page = body => `<!doctype html><meta charset="utf-8"><style>body{font:16px/1.6 system-ui,"Segoe UI",sans-serif;max-width:900px;margin:20px auto;padding:0 22px;color:#1d2433}
+      h1,h2,h3{line-height:1.25} table{border-collapse:collapse;margin:10px 0}td,th{border:1px solid #ccd;padding:4px 8px}img{max-width:100%;height:auto}
+      .slide{border:1px solid #dfe3ee;border-radius:12px;padding:14px 20px;margin:0 0 18px;box-shadow:0 2px 8px rgba(0,0,0,.05)} .slide h2{margin-top:4px}
+      .sn{font-size:12px;color:#868e96;text-transform:uppercase;letter-spacing:.05em} pre{white-space:pre-wrap;background:#f6f8fd;padding:14px;border-radius:8px}</style>${body}`;
+    const name = m.title || m.filename;
+    if (/\.docx$/i.test(m.filename)) {
+      const { value } = await require('mammoth').convertToHtml({ path: file });
+      return res.type('html').send(page(value || '<p><i>Документ порожній</i></p>'));
+    }
+    if (/\.pptx$/i.test(m.filename)) return res.type('html').send(page(await pptxToHtml(file)));
+    if (/\.(txt|md)$/i.test(m.filename)) return res.type('html').send(page(`<pre>${fs.readFileSync(file, 'utf8').slice(0, 500000).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`));
+    res.type('html').send(page(`<p>Файл «${String(name).replace(/[<>&]/g, '')}» не можна показати в браузері. Завантажте його й відкрийте в програмі.</p>`));
+  } catch (e) { res.status(500).send(e.message); }
+});
+
+// Учень позначив конспект як прочитаний (для самостійного навчання вдома вчитель бачить, хто опрацював теорію)
+app.post('/api/lessons/:id/notes-read', auth, h(req => {
+  if (req.user.role !== 'student' || !canSeeLesson(req.user, +req.params.id)) bad('Немає доступу');
+  if (req.body.read === false) run('DELETE FROM notes_read WHERE student_id=? AND lesson_id=?', req.user.id, req.params.id);
+  else run('INSERT OR IGNORE INTO notes_read(student_id,lesson_id) VALUES(?,?)', req.user.id, req.params.id);
+  return { ok: true };
+}));
+// Конспект з Word (.docx): заголовки, списки, жирний/курсив, таблиці й картинки → Markdown
+app.post('/api/lessons/:id/import-notes', auth, teacher, upload.single('file'), async (req, res) => {
+  const f = req.file;
+  try {
+    if (!f) throw new Error('Файл не отримано');
+    let mdText;
+    if (/\.docx$/i.test(origName(f))) {
+      const mammoth = require('mammoth');
+      const { value: html } = await mammoth.convertToHtml({ path: f.path }, {
+        convertImage: mammoth.images.imgElement(async image => {
+          const buf = await image.read();
+          const ext = ((image.contentType || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '').slice(0, 5) || 'png';
+          const name = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+          fs.writeFileSync(path.join(UPLOADS, name), buf);
+          return { src: '/uploads/' + name };
+        }),
+      });
+      mdText = htmlToMd(html);
+    } else if (/\.(txt|md)$/i.test(origName(f))) {
+      mdText = fs.readFileSync(f.path, 'utf8');
+    } else throw new Error('Підтримуються файли Word (.docx), .txt і .md');
+    res.json({ markdown: mdText.trim() });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+  finally { if (f && !/\.docx$/i.test(origName(f))) { try { fs.unlinkSync(f.path); } catch {} } }
+});
+function htmlToMd(html) {
+  const ent = s => s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  const inline = s => ent(s.replace(/<img[^>]*src="([^"]+)"[^>]*>/g, '![]($1)')
+    .replace(/<(strong|b)>([\s\S]*?)<\/\1>/g, '**$2**').replace(/<(em|i)>([\s\S]*?)<\/\1>/g, '*$2*')
+    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, '[$2]($1)').replace(/<br\s*\/?>/g, ' ').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+    .replace(/\*\*\s*\*\*/g, '');
+  const out = [];
+  // таблиці — окремо
+  html = html.replace(/<table[\s\S]*?<\/table>/g, t => {
+    const rows = [...t.matchAll(/<tr[\s\S]*?<\/tr>/g)].map(r => [...r[0].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/g)].map(c => inline(c[1]).replace(/\|/g, '/')));
+    if (!rows.length) return '';
+    const w = Math.max(...rows.map(r => r.length));
+    const line = r => '| ' + Array.from({ length: w }, (_, i) => r[i] || '').join(' | ') + ' |';
+    return `<p>@@TABLE${Buffer.from([line(rows[0]), '|' + ' --- |'.repeat(w), ...rows.slice(1).map(line)].join('\n')).toString('base64')}@@</p>`;
+  });
+  for (const m of html.matchAll(/<(h[1-6]|p|li)[^>]*>([\s\S]*?)<\/\1>|<(ol|ul)>|<\/(ol|ul)>/g)) {
+    if (m[3]) { out.push({ list: m[3] }); continue; }
+    if (m[4]) { out.push({ endlist: true }); continue; }
+    const tag = m[1], raw = m[2];
+    const tb = /^@@TABLE([A-Za-z0-9+/=]+)@@$/.exec(raw.trim());
+    if (tb) { out.push({ text: Buffer.from(tb[1], 'base64').toString(), block: true }); continue; }
+    const t = inline(raw); if (!t) continue;
+    if (tag[0] === 'h') out.push({ text: '#'.repeat(Math.min(4, +tag[1] + 1)) + ' ' + t.replace(/\*\*/g, ''), block: true });
+    else if (tag === 'li') out.push({ li: t });
+    else out.push({ text: t, block: true });
+  }
+  const lines = []; const stack = []; const num = [];
+  for (const o of out) {
+    if (o.list) { stack.push(o.list); num.push(0); continue; }
+    if (o.endlist) { stack.pop(); num.pop(); if (!stack.length) lines.push(''); continue; }
+    if (o.li) { const d = stack.length - 1; num[d] = (num[d] || 0) + 1; lines.push('  '.repeat(Math.max(0, d)) + (stack[d] === 'ol' ? num[d] + '. ' : '- ') + o.li); continue; }
+    lines.push(o.text, '');
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+}
 
 // Імпорт інструкційної картки з DOCX: кожен пункт списку / абзац = крок
 app.post('/api/lessons/:id/import', auth, teacher, upload.single('file'), async (req, res) => {
@@ -1025,7 +1214,7 @@ app.put('/api/mastery', auth, teacher, h(req => {
 app.get('/api/classes/:id/journal', auth, teacher, h(req => {
   const cls = get('SELECT * FROM classes WHERE id=?', req.params.id);
   if (!cls?.course_id) return { cls, students: [], lessons: [], cells: {} };
-  const students = studentsOf(cls.id).map(s => ({ id: s.id, name: s.name }));
+  const students = studentsOf(cls.id).map(s => ({ id: s.id, name: s.name, study_form: s.study_form || 'class', course_id: s.course_id && s.course_id !== cls.course_id ? s.course_id : null, course_title: s.course_id && s.course_id !== cls.course_id ? get('SELECT title FROM courses WHERE id=?', s.course_id)?.title : null }));
   const lessons = all(`SELECT l.id, l.title, u.title unit FROM lessons l JOIN units u ON u.id=l.unit_id WHERE u.course_id=? ORDER BY u.position, u.id, l.position, l.id`, cls.course_id);
   const cells = lessonStatusMap(students.map(s => s.id), lessons.map(l => l.id), cls.id);
   const grades = {};
@@ -1039,14 +1228,18 @@ app.get('/api/classes/:id/journal', auth, teacher, h(req => {
 }));
 
 app.get('/api/students/:id/profile', auth, teacher, h(req => {
-  const st = get("SELECT id, name, login, pw_plain, pin, class_id FROM users WHERE id=? AND role='student'", req.params.id);
+  const st = get("SELECT id, name, login, pw_plain, pin, class_id, course_id, study_form FROM users WHERE id=? AND role='student'", req.params.id);
   if (!st) bad('Учня не знайдено');
   const cls = get('SELECT * FROM classes WHERE id=?', st.class_id);
-  const lessonIds = cls?.course_id ? lessonIdsOfCourse(cls.course_id) : [];
+  const cid = st.course_id || cls?.course_id;
+  st.course_title = cid ? get('SELECT title FROM courses WHERE id=?', cid)?.title : null;
+  const lessonIds = cid ? lessonIdsOfCourse(cid) : [];
+  const reads = Object.fromEntries(all('SELECT lesson_id, read_at FROM notes_read WHERE student_id=?', st.id).map(r => [r.lesson_id, r.read_at]));
   const lessons = lessonIds.length ? all(`SELECT id, title FROM lessons WHERE id IN (${lessonIds.join(',')})`) : [];
   const status = lessonStatusMap([st.id], lessonIds, st.class_id)[st.id] || {};
   return {
-    student: st, cls, lessons: lessonIds.map(id => ({ ...lessons.find(l => l.id === id), status: status[id] })),
+    student: st, cls, courses: all('SELECT id, title FROM courses ORDER BY title'), forms: STUDY_FORMS,
+    lessons: lessonIds.map(id => ({ ...lessons.find(l => l.id === id), status: status[id], notes_read: reads[id] || null })),
     grades: all('SELECT g.*, l.title lesson_title FROM grades g LEFT JOIN lessons l ON l.id=g.lesson_id WHERE student_id=? ORDER BY g.id DESC', st.id),
     notes: all('SELECT n.lesson_id, n.text, n.updated_at, l.title lesson_title FROM teacher_notes n LEFT JOIN lessons l ON l.id=n.lesson_id WHERE n.student_id=? ORDER BY n.updated_at DESC', st.id),
     logins: all('SELECT * FROM login_log WHERE user_id=? ORDER BY id DESC LIMIT 50', st.id),
@@ -1092,7 +1285,10 @@ app.get('/api/student/home', auth, h(req => {
   if (req.user.role !== 'student') bad('Лише для учнів');
   const me = req.user;
   const cls = get('SELECT * FROM classes WHERE id=?', me.class_id);
-  const course = cls?.course_id ? courseTree(cls.course_id) : null;
+  const myCourse = courseIdOf(me.id);
+  const course = myCourse ? courseTree(myCourse) : null;
+  if (course) course.individual = myCourse !== cls?.course_id;
+  if (course) { const rd = new Set(all('SELECT lesson_id FROM notes_read WHERE student_id=?', me.id).map(r => r.lesson_id)); course.units.forEach(u => u.lessons.forEach(l => { l.notes_read = rd.has(l.id); })); }
   const ids = course ? course.units.flatMap(u => u.lessons.map(l => l.id)) : [];
   const status = lessonStatusMap([me.id], ids, me.class_id)[me.id] || {};
   if (course) course.units.forEach(u => u.lessons.forEach(l => { l.status = status[l.id]; }));
@@ -1117,11 +1313,12 @@ const BOX_DAYS = [0, 1, 2, 4, 8, 16];
 app.get('/api/training', auth, h(req => {
   const me = req.user;
   const cls = get('SELECT * FROM classes WHERE id=?', me.class_id);
-  if (!cls?.course_id) return { questions: [] };
+  const myCourse = courseIdOf(me.id);
+  if (!myCourse) return { questions: [] };
   // питання з уроків, які учень почав або які вже проводилися з класом
   const lessonIds = all(`SELECT DISTINCT l.id FROM lessons l JOIN units u ON u.id=l.unit_id WHERE u.course_id=? AND (
       l.id IN (SELECT st.lesson_id FROM progress p JOIN steps st ON st.id=p.step_id WHERE p.student_id=?)
-      OR l.id IN (SELECT lesson_id FROM sessions WHERE class_id=?))`, cls.course_id, me.id, cls.id).map(r => r.id);
+      OR l.id IN (SELECT lesson_id FROM sessions WHERE class_id=?) OR l.id IN (SELECT lesson_id FROM notes_read WHERE student_id=?))`, myCourse, me.id, cls?.id || 0, me.id).map(r => r.id);
   if (!lessonIds.length) return { questions: [] };
   const today = U.today();
   const qs = all(`SELECT q.id, q.text, q.options, q.lesson_id, l.title lesson_title, t.box, t.due FROM questions q JOIN lessons l ON l.id=q.lesson_id

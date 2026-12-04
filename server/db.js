@@ -235,6 +235,14 @@ if (!get("SELECT id FROM users WHERE role='teacher'")) {
 
 // Міграція: коли вчитель закрив сесії учнів на ПК класу (вхід з класу, зроблений раніше, більше не діє)
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'pc_logout_at')) db.exec('ALTER TABLE users ADD COLUMN pc_logout_at INTEGER');
+// Індивідуальна програма учня (індивідуальна / сімейна форма навчання): власний курс замість курсу класу
+if (!all('PRAGMA table_info(users)').some(c => c.name === 'course_id')) db.exec('ALTER TABLE users ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL');
+if (!all('PRAGMA table_info(users)').some(c => c.name === 'study_form')) db.exec("ALTER TABLE users ADD COLUMN study_form TEXT DEFAULT 'class'");
+// Файл конспекту (презентація, документ): PDF-версія для перегляду в браузері
+if (!all('PRAGMA table_info(materials)').some(c => c.name === 'view_url')) db.exec('ALTER TABLE materials ADD COLUMN view_url TEXT');
+// Учень прочитав конспект уроку
+db.exec(`CREATE TABLE IF NOT EXISTS notes_read (student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE, read_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(student_id, lesson_id))`);
 // Телевізори класу (Android TV / смарт-ТВ): показують презентацію й екран вчителя
 db.exec(`CREATE TABLE IF NOT EXISTS tvs (id INTEGER PRIMARY KEY, name TEXT, key TEXT UNIQUE NOT NULL, last_seen TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
 // PIN-коди учням, у яких їх ще немає (наявні бази, демо-дані)

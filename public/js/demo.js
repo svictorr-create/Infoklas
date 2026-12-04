@@ -29,6 +29,21 @@ export async function renderPdfPage(container, url, page) {
   container.replaceChildren(canvas);
   return doc.numPages;
 }
+// Сторінка PDF як картинка (JPEG) для телевізорів класу: їм не потрібен PDF.js
+export async function pdfPageImage(url, page, maxW = 1920, maxH = 1080) {
+  const doc = await loadPdf(url);
+  const p = await doc.getPage(Math.max(1, Math.min(doc.numPages, page || 1)));
+  const vp0 = p.getViewport({ scale: 1 });
+  const vp = p.getViewport({ scale: Math.min(maxW / vp0.width, maxH / vp0.height) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await p.render({ canvasContext: ctx, viewport: vp }).promise;
+  let img = canvas.toDataURL('image/jpeg', 0.85);
+  if (img.length > 2_500_000) img = canvas.toDataURL('image/jpeg', 0.6);
+  return img;
+}
 export async function renderMaterial(container, material, demo) {
   if (!material) { container.innerHTML = '<div class="demo-msg">👀 Дивись на вчителя</div>'; return 0; }
   if (material.kind === 'presentation' || /pdf/.test(material.mime || '') || /\.pdf$/i.test(material.url)) return renderPdfPage(container, material.url, demo.page);
@@ -55,7 +70,7 @@ function onVis() { document.hidden ? onBlur() : onFocus(); }
 
 export function initStudentDemo(socket) {
   socket.on('mode', m => applyMode(m.mode, m.session_id));
-  socket.on('demo:state', d => layer && curMode === 'demo' && drawDemo(d));
+  socket.on('demo:state', d => { if (curMode === 'along') showAlong(d); else if (layer && curMode === 'demo') drawDemo(d); });
   socket.on('session', s => { if (!s) applyMode('work'); });
   socket.on('rtc:signal', async ({ from, data }) => {
     teacherSid = from;
@@ -77,6 +92,15 @@ export function initStudentDemo(socket) {
 export async function applyMode(mode, sessionId) {
   if (sessionId) sessId = sessionId;
   curMode = mode || 'work';
+  if (curMode !== 'along') hideAlong();
+  if (curMode === 'along') {
+    // 👣 Виконуємо разом — нічого не блокуємо, лише показуємо, який крок зараз робить учитель
+    layer?.remove(); layer = null; pc?.close(); pc = null;
+    window.removeEventListener('blur', onBlur); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onVis);
+    state.kiosk?.setLayout?.('work');
+    try { const d = await api(`/sessions/${sessId}/demo`); showAlong(d.demo || {}); } catch {}
+    return;
+  }
   if (curMode === 'work' || curMode === 'none') {
     layer?.remove(); layer = null; pc?.close(); pc = null;
     window.removeEventListener('blur', onBlur); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onVis);
@@ -108,6 +132,29 @@ export async function applyMode(mode, sessionId) {
   const b = $('#demo-fs');
   if (b) b.onclick = () => document.documentElement.requestFullscreen?.().then(() => b.remove()).catch(() => {});
 }
+
+// ---------- 👣 Виконуємо разом ----------
+let alongId = null;
+export const alongStepId = () => (curMode === 'along' ? alongId : null);
+function markAlong() {
+  document.querySelectorAll('.step.along-now').forEach(e => e.classList.remove('along-now'));
+  const el = alongId && document.querySelector(`.step[data-id="${alongId}"]`);
+  if (el) el.classList.add('along-now');
+  return el;
+}
+function showAlong(d) {
+  const changed = d.step_id !== alongId;
+  alongId = d.step_id || null;
+  let bar = document.getElementById('along-bar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'along-bar'; document.body.append(bar); document.body.classList.add('along-on'); }
+  bar.innerHTML = `👣 <b>Виконуємо разом з учителем</b>${d.n ? ` · <b>крок ${d.n}</b> з ${d.total}` : ''} — дивись на ${d.screen ? 'екран телевізора' : 'вчителя'} і повторюй на своєму комп'ютері`;
+  if (changed) window.dispatchEvent(new Event('infoklas:along'));
+  const el = markAlong();
+  if (el && changed) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function hideAlong() { if (alongId) setTimeout(() => window.dispatchEvent(new Event('infoklas:along'))); alongId = null; document.getElementById('along-bar')?.remove(); document.body.classList.remove('along-on'); markAlong(); }
+// сторінка уроку перемальовується — повертаємо підсвітку кроку
+new MutationObserver(() => { if (alongId && !document.querySelector('.step.along-now')) markAlong(); }).observe(document.documentElement, { childList: true, subtree: true });
 
 let lastMat = null;
 async function drawDemo(demo) {

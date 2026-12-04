@@ -235,6 +235,8 @@ if (!get("SELECT id FROM users WHERE role='teacher'")) {
 
 // Міграція: коли вчитель закрив сесії учнів на ПК класу (вхід з класу, зроблений раніше, більше не діє)
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'pc_logout_at')) db.exec('ALTER TABLE users ADD COLUMN pc_logout_at INTEGER');
+// Телевізори класу (Android TV / смарт-ТВ): показують презентацію й екран вчителя
+db.exec(`CREATE TABLE IF NOT EXISTS tvs (id INTEGER PRIMARY KEY, name TEXT, key TEXT UNIQUE NOT NULL, last_seen TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
 // PIN-коди учням, у яких їх ще немає (наявні бази, демо-дані)
 for (const u of all("SELECT id, class_id FROM users WHERE role='student' AND (pin IS NULL OR pin='')")) run('UPDATE users SET pin=? WHERE id=?', newPin(u.class_id, u.id), u.id);
 module.exports = { db, all, get, run, tx, setting, setSetting, DATA_DIR, newPin };

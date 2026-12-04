@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ІнфоКлас — телевізор</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b1020; color: #e9ecf5; overflow: hidden; cursor: none;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+    #app { position: fixed; inset: 0; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
+    .center { text-align: center; padding: 4vh 4vw; }
+    .brand { font-size: 3.2vh; opacity: .75; letter-spacing: .02em; } .brand b { color: #91a7ff; }
+    .clock { font-size: 22vh; font-weight: 700; line-height: 1; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+    .date { font-size: 4vh; opacity: .75; margin-top: 1vh; }
+    .lesson { margin-top: 6vh; font-size: 5.5vh; font-weight: 700; } .cls { font-size: 4vh; color: #91a7ff; margin-top: 1vh; }
+    .attn { font-size: 14vh; } .muted { opacity: .6; } .small { font-size: 2.6vh; }
+    .code { font-size: 16vh; font-weight: 800; letter-spacing: .12em; color: #ffd43b; margin: 3vh 0; font-variant-numeric: tabular-nums; }
+    .steps { font-size: 3.2vh; line-height: 1.6; opacity: .9; max-width: 80vw; margin: 0 auto; }
+    .stage { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #000; display: flex; align-items: center; justify-content: center; }
+    .stage img, .stage video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
+    .badge { position: fixed; right: 2vw; bottom: 2vh; font-size: 2.2vh; background: rgba(0,0,0,.55); padding: .6vh 1.2vw; border-radius: 1vh; opacity: .8; }
+    .al-page { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; padding: 5vh 6vw; box-sizing: border-box; }
+    .al-head { font-size: 3vh; opacity: .8; } .al-k { font-size: 6vh; margin-top: 1.5vh; opacity: 1; color: #ffd43b; }
+    .al-done { font-size: 3.6vh; color: #8ce99a; margin-left: 3vw; }
+    .al-big { flex: 1; display: flex; align-items: center; font-size: 5.2vh; line-height: 1.35; white-space: pre-wrap; overflow: hidden; }
+    .al-pr { height: 1.6vh; background: #1c2547; border-radius: 1vh; overflow: hidden; } .al-pr div { height: 100%; background: #51cf66; transition: width .4s; }
+    .al-bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(11,16,32,.88); padding: 1.4vh 2vw; font-size: 3vh; display: flex; gap: 2vw; align-items: center; }
+    .al-bar b { color: #ffd43b; white-space: nowrap; } .al-bar .al-done { font-size: 2.8vh; margin: 0; white-space: nowrap; }
+    .al-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .offline { position: fixed; left: 2vw; bottom: 2vh; font-size: 2.4vh; color: #ffa8a8; display: none; }
+  </style>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+  <div id="app"><div class="center"><div class="brand">💻 Інфо<b>Клас</b></div><p class="muted">Завантаження…</p></div></div>
+  <div class="offline" id="off">📡 Немає зв'язку з сервером — перепідключаюсь…</div>
+  <script src="/js/tv.js"></script>
+</body>
+</html>

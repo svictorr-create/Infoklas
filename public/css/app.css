@@ -396,3 +396,16 @@ pre.cmd { background: #1d2433; color: #e9ecf3; padding: 10px 12px; border-radius
 .pcard-pin { margin-top: 4px; font-size: 1.1em; } .pcard-pin code { font-size: 1.2em; letter-spacing: .15em; }
 
 .end-lesson { text-align: center; padding: 20px 10px; }
+
+.tv-on { font-size: .8em; background: #e7f5ff; color: #1971c2; padding: 2px 8px; border-radius: 8px; margin-left: 6px; }
+.pw-big-input { font-size: 1.8rem; letter-spacing: .15em; text-align: center; }
+
+/* 👣 Виконуємо разом */
+#along-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 900; background: #fff3bf; color: #5c3c00; border-bottom: 2px solid #fab005; padding: 8px 16px; text-align: center; font-size: 1.05rem; }
+body.along-on { padding-top: 42px; }
+.step.along-now { outline: 3px solid #fab005; box-shadow: 0 0 0 6px #fff3bf; border-radius: 12px; }
+.step.along-now .step-n::after { content: ' 👣 вчитель зараз тут'; color: #e67700; font-weight: 700; }
+.along .along-nav { margin: 10px 0; gap: 10px; align-items: center; }
+.along-step { background: #f8f9fc; border: 1px solid #e3e7f1; border-radius: 12px; padding: 12px 16px; font-size: 1.1rem; }
+.along-prog { margin-top: 10px; }
+.step.next.along-now { opacity: 1; }

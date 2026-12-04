@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center; font: 3.2vh/1.5 system-ui, sans-serif; background: #0b1020; color: #e9ecf5; text-align: center; }
+  .ic { font-size: 12vh; } code { background: #1c2547; padding: .2vh 1vh; border-radius: .8vh; } small { opacity: .6; }
+  button { font: inherit; font-weight: 700; padding: 1.6vh 3vh; margin: 2vh 1vh 0; border-radius: 1.4vh; border: .4vh solid #364fc7; background: #141b33; color: #fff; }
+  button.p { background: #3b5bdb; border-color: #3b5bdb; } :focus { outline: .5vh solid #ffd43b; outline-offset: .4vh; }
+</style></head>
+<body><div>
+  <div class="ic">📡</div>
+  <h2>Немає зв'язку з сервером</h2>
+  <p>Адреса: <code id="s"></code></p>
+  <p>Повторна спроба через <b id="t">15</b> с. Перевірте, що сервер увімкнено, а телевізор — у мережі школи.</p>
+  <button class="p" id="r" onclick="InfoKlasTV.reload()">🔄 Спробувати зараз</button><button onclick="InfoKlasTV.changeServer()">🌐 Змінити адресу</button>
+  <p><small id="e"></small></p>
+</div>
+<script>
+  var q = new URLSearchParams(location.search);
+  document.getElementById('s').textContent = q.get('server') || '—';
+  document.getElementById('e').textContent = q.get('err') || '';
+  document.getElementById('r').focus();
+  var n = 15; setInterval(function () { n--; document.getElementById('t').textContent = n; if (n <= 0) InfoKlasTV.reload(); }, 1000);
+</script></body></html>

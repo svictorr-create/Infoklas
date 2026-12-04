@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "InfoKlasTeacher"
-include(":app")
+include(":app", ":tv")

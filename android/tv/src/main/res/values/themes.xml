@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="TvTheme" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:colorPrimary">#3B5BDB</item>
+        <item name="android:colorAccent">#FFD43B</item>
+        <item name="android:windowBackground">@color/tv_bg</item>
+    </style>
+</resources>

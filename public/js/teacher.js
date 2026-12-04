@@ -1,6 +1,6 @@
 // Кабінет вчителя
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE } from './core.js';
-import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial } from './demo.js';
+import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage } from './demo.js';
 
 let shellFn = null;
 const bus = new EventTarget();
@@ -456,6 +456,7 @@ async function livePage(id) {
       ${active ? `<div class="modes" id="modes">
         <button data-mode="work">🛠 Практична</button>
         <button data-mode="demo">📽 Презентація</button>
+        <button data-mode="along" title="Учні працюють на своїх ПК і повторюють за вами крок за кроком">👣 Разом</button>
         <button data-mode="screen">📺 Мій екран</button>
         <button data-mode="lock">👀 Увага!</button>
       </div>` : ''}
@@ -488,9 +489,11 @@ async function livePage(id) {
 
   const total = L.lesson?.steps.length || 0;
   const progressOf = st => st.steps.length;
+  let alongUpdate = null; // 👣 оновлення панелі «Виконуємо разом» після кожного оновлення даних уроку
 
   function draw() {
     if (active) $$('#modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === L.session.mode));
+    if (alongUpdate) alongUpdate();
     // --- Комп'ютери ---
     const byPc = {};
     for (const st of L.students) if (st.seat) (byPc[st.seat.computer_no] ||= []).push(st);
@@ -684,12 +687,14 @@ async function livePage(id) {
       toast('Урок позначено як перерваний. Учні отримали сповіщення, що можуть доробити вдома.', 'ok', 6000); render();
     };
     $$('#modes button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
-    if (L.session.mode === 'demo') presenter(); else if (L.session.mode === 'screen') screenPanel(true);
+    if (L.session.mode === 'demo') presenter(); else if (L.session.mode === 'screen') screenPanel(true); else if (L.session.mode === 'along') alongPanel();
   }
 
   async function setMode(mode, demo) {
     if (mode !== 'screen' && isSharing()) stopScreenShare();
+    alongUpdate = null; stopKeys(); stopKeys = () => {};
     if (mode === 'demo') return presenter(true);
+    if (mode === 'along') return alongPanel(true);
     if (mode === 'screen') return screenPanel();
     $('#demo-panel').innerHTML = '';
     await api(`/sessions/${id}/mode`, { body: { mode, demo: demo || {} } });
@@ -703,16 +708,25 @@ async function livePage(id) {
     let pages = 1;
     const panel = $('#demo-panel');
     panel.innerHTML = `<section class="card presenter">
-      <div class="row wrap"><b>📽 Презентація на екранах учнів</b>
+      <div class="row wrap"><b>📽 Презентація на екранах учнів${L.tvs ? ' <span class="tv-on" title="Телевізори класу показують те саме">+ 📺 ТВ</span>' : ''}</b>
         <select id="pm">${mats.map(m => `<option value="${m.id}" ${m.id === demo.material_id ? 'selected' : ''}>${esc(m.title)}</option>`).join('')}</select>
         <button class="btn" id="pp">◀</button><span id="pn"></span><button class="btn" id="pnx">▶</button>
         <button class="btn ghost" id="pfs">⛶ На проєктор</button><span class="hint">Стрілки ← → на клавіатурі</span></div>
       <div id="pstage" class="pstage"></div></section>`;
     const send = () => state.socket.emit('demo:state', { session_id: +id, demo });
+    let tvSeq = 0;
     const draw2 = async () => {
       const mat = mats.find(m => m.id === demo.material_id);
       pages = await renderMaterial($('#pstage'), mat, demo) || 1;
       $('#pn').textContent = `${demo.page} / ${pages}`;
+      // телевізори класу отримують сторінку PDF готовою картинкою
+      if (L.tvs && mat && (mat.kind === 'presentation' || /pdf/.test(mat.mime || '') || /\.pdf$/i.test(mat.url))) {
+        const seq = ++tvSeq, page = demo.page;
+        try {
+          const img = await pdfPageImage(mat.url, page);
+          if (seq === tvSeq) state.socket.emit('tv:frame', { session_id: +id, material_id: mat.id, page, img });
+        } catch {}
+      }
     };
     if (start) { await api(`/sessions/${id}/mode`, { body: { mode: 'demo', demo } }); L.session.mode = 'demo'; draw(); }
     $('#pm').onchange = e => { demo = { material_id: +e.target.value, page: 1 }; send(); draw2(); };
@@ -726,6 +740,57 @@ async function livePage(id) {
     await draw2(); v();
   }
   let stopKeys = () => {};
+
+  // 👣 Виконуємо разом: учні НЕ блокуються — працюють на своїх ПК і повторюють за вчителем.
+  // Вчитель бачить той самий текст кроку, що й учні, і скільки учнів уже його виконали;
+  // телевізор класу показує крок великими літерами або екран вчителя з рядком кроку.
+  async function alongPanel(start) {
+    const steps = L.lesson?.steps || [];
+    if (!steps.length) { toast('У цьому уроці немає кроків — додайте їх у редакторі уроку', 'err'); return; }
+    const sd = typeof L.session.demo === 'string' ? (() => { try { return JSON.parse(L.session.demo); } catch { return {}; } })() : (L.session.demo || {});
+    let stepId = !start && sd.step_id && steps.some(x => x.id === sd.step_id) ? sd.step_id : steps[0].id;
+    const canShare = !!navigator.mediaDevices?.getDisplayMedia && !window.InfoKlasApp;
+    const panel = $('#demo-panel');
+    const stats = () => {
+      const here = L.students.filter(x => (x.att && x.att !== 'absent') || x.online?.length);
+      const done = here.filter(x => x.steps.some(p => p.step_id === stepId));
+      return { here, done, wait: here.filter(x => !done.includes(x)) };
+    };
+    const payload = () => {
+      const i = steps.findIndex(x => x.id === stepId), st = stats();
+      return { step_id: stepId, n: i + 1, total: steps.length, text: plainText(steps[i].text).slice(0, 600), done: st.done.length, of: st.here.length, screen: isSharing() };
+    };
+    const send = () => state.socket.emit('demo:state', { session_id: +id, demo: payload() });
+    const paint = () => {
+      const i = steps.findIndex(x => x.id === stepId), st = stats();
+      $('#al-n').textContent = `Крок ${i + 1} з ${steps.length}`;
+      $('#al-text').innerHTML = md(steps[i].text);
+      $('#al-prog').innerHTML = `<div class="progress"><div style="width:${st.here.length ? st.done.length / st.here.length * 100 : 0}%"></div></div>
+        <b>✅ Виконали: ${st.done.length} з ${st.here.length}</b>${st.wait.length && st.wait.length <= 12 ? ` <span class="muted">· ще працюють: ${st.wait.map(x => esc(x.name.split(' ')[0])).join(', ')}</span>` : ''}`;
+      $('#al-prev').disabled = i === 0; $('#al-next').disabled = i === steps.length - 1;
+      const sb = $('#al-scr'); if (sb) sb.textContent = isSharing() ? '⏹ Зупинити трансляцію на ТВ' : '📺 Мій екран на телевізор';
+    };
+    panel.innerHTML = `<section class="card along">
+      <div class="row wrap"><b>👣 Виконуємо разом</b><span class="muted">учні працюють на своїх ПК і повторюють за вами${L.tvs ? ' · телевізор показує крок' : ''}</span></div>
+      <div class="row wrap along-nav"><button class="btn" id="al-prev">◀</button><b id="al-n"></b><button class="btn primary" id="al-next">Наступний крок ▶</button>
+        ${canShare && L.tvs ? '<button class="btn" id="al-scr"></button>' : ''}<span class="hint">← → на клавіатурі</span></div>
+      <div class="along-step"><div class="step-n">Так бачать учні:</div><div class="step-text" id="al-text"></div></div>
+      <div id="al-prog" class="along-prog"></div></section>`;
+    const go = d => { const i = steps.findIndex(x => x.id === stepId) + d; if (i < 0 || i >= steps.length) return; stepId = steps[i].id; paint(); send(); };
+    $('#al-prev').onclick = () => go(-1); $('#al-next').onclick = () => go(1);
+    $('#al-scr')?.addEventListener('click', async () => {
+      if (isSharing()) { stopScreenShare(); paint(); send(); return; }
+      try { await startScreenShare(() => { paint(); send(); }); } catch { toast('Трансляцію скасовано', 'err'); return; }
+      paint(); send();
+    });
+    const key = e => { if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.querySelector('.modal-bg')) return; if (e.key === 'ArrowRight' || e.key === 'PageDown') go(1); if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(-1); };
+    document.addEventListener('keydown', key);
+    stopKeys = () => document.removeEventListener('keydown', key);
+    if (start) { await api(`/sessions/${id}/mode`, { body: { mode: 'along', demo: payload() } }); L.session.mode = 'along'; L.session.demo = payload(); draw(); }
+    let last = '';
+    alongUpdate = () => { if (!$('#al-n')) { alongUpdate = null; return; } paint(); const p = JSON.stringify(payload()); if (p !== last) { last = p; send(); } };
+    paint(); last = JSON.stringify(payload()); if (!start) send();
+  }
 
   async function screenPanel(resume) {
     const panel = $('#demo-panel');
@@ -993,7 +1058,7 @@ async function homeworkPage() {
 // Комп'ютери (кіоск) та налаштування
 // =====================================================================
 async function devicesPage() {
-  const [devs, codes, logins, KI] = await Promise.all([api('/devices'), api('/unlock-codes'), api('/logins'), api('/kiosk-installer')]);
+  const [devs, codes, logins, KI, tvs] = await Promise.all([api('/devices'), api('/unlock-codes'), api('/logins'), api('/kiosk-installer'), api('/tvs')]);
   const isLocal = /^(localhost|127\.)/.test(location.hostname);
   const origins = [...new Set([...(isLocal ? [] : [location.origin]), ...KI.addresses, ...(isLocal ? [location.origin] : [])])];
   const main = shellFn(`
@@ -1042,6 +1107,19 @@ async function devicesPage() {
         <td class="row-actions"><button class="btn sm" data-cmd="lock" data-id="${d.id}">🔒</button><button class="btn sm" data-cmd="unlock" data-id="${d.id}">🔓</button><button class="btn sm" data-cmd="exit" data-id="${d.id}" title="Закрити кіоск">⏏</button>
         <button class="btn sm ghost" data-off="${d.id}" title="Код, що працює без інтернету">📴 офлайн-код</button><button class="btn sm ghost" data-deld="${d.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=5 class="muted">Ще немає. Встановіть кіоск-клієнт на ПК (див. README → «Кіоск»).</td></tr>'}
       </tbody></table></section>
+    <section class="card" id="tvs"><h3>📺 Телевізори класу</h3>
+      <p class="muted">Смарт-телевізор показує те саме, що й учні: <b>📽 Презентацію</b> (з перегортанням сторінок), відео зі звуком і <b>📺 Мій екран</b>. Між показами — годинник, клас і тема уроку.</p>
+      <table class="tbl"><thead><tr><th>Назва</th><th>Зв'язок</th><th></th></tr></thead><tbody>
+      ${tvs.map(t => `<tr><td><b>📺 ${esc(t.name)}</b></td><td>${t.online ? '🟢 онлайн' : '⚪ ' + (t.last_seen ? fmtDate(t.last_seen, true) : '—')}</td>
+        <td class="row-actions"><button class="btn sm ghost" data-tvren="${t.id}" data-name="${esc(t.name)}">✏️</button><button class="btn sm ghost" data-tvdel="${t.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=3 class="muted">Ще немає.</td></tr>'}
+      </tbody></table>
+      <div class="row"><button class="btn primary" id="tvadd">➕ Підключити телевізор</button></div>
+      <details><summary>Як підключити</summary><ol>
+        <li><b>Android TV / Google TV:</b> встановіть додаток <b>«ІнфоКлас ТВ»</b> (APK з GitHub → Actions → «Додаток вчителя (APK)» → <i>infoklas-tv-apk</i>), відкрийте його й введіть адресу сервера: <code>${esc(origins[0] || location.origin)}</code></li>
+        <li><b>Інший смарт-ТВ (Samsung, LG…)</b> — відкрийте в його браузері <code>${esc(origins[0] || location.origin)}/tv</code></li>
+        <li>На екрані телевізора з'явиться <b>код із 6 цифр</b> — натисніть «➕ Підключити телевізор» і введіть його.</li>
+      </ol><p class="hint">Телевізор має бути в тій самій мережі, що й сервер. Учнівські дані телевізор не бачить — лише матеріали, які ви показуєте.</p></details>
+    </section>
     <section class="card"><h3>Журнал входів учнів</h3>
       <table class="tbl compact"><thead><tr><th>Час</th><th>Учень</th><th>Клас</th><th>Звідки</th><th>Клієнт</th></tr></thead><tbody>
       ${logins.slice(0, 100).map(l => `<tr><td>${fmtDate(l.at, true)}</td><td><a href="#/student/${l.user_id}">${esc(l.name)}</a></td><td>${esc(l.class_name || '')}</td><td>${l.place === 'home' ? '🏠 поза класом' : '🏫 ПК ' + l.computer_no + (l.host ? ' · ' + esc(l.host) : '')}</td><td class="muted">${esc(l.client)} ${esc(l.ip || '')}</td></tr>`).join('')}</tbody></table></section>`, '#/devices');
@@ -1108,7 +1186,21 @@ async function devicesPage() {
   $$('[data-cmd]', main).forEach(b => b.onclick = async () => { await api('/devices/command', { body: { cmd: b.dataset.cmd, ids: [+b.dataset.id] } }); render(); });
   $$('[data-off]', main).forEach(b => b.onclick = async () => { const r = await api(`/devices/${b.dataset.off}/offline-code`, { body: {} }); modal(`<h3>Офлайн-код для ПК ${r.computer_no}</h3><div class="pw-big">${r.code}</div><p class="muted">Працює навіть без інтернету, один раз.</p>`); });
   $$('[data-deld]', main).forEach(b => b.onclick = async () => { if (confirm('Видалити пристрій? Кіоск треба буде зареєструвати знову.')) { await del('/devices/' + b.dataset.deld); render(); } });
-  onLeave(listen('live', debounce(e => { if (location.hash === '#/devices') render(); }, 800)));
+  $('#tvadd').onclick = () => {
+    const m = modal(`<h3>📺 Підключити телевізор</h3>
+      <p>Введіть код, який показує телевізор (додаток «ІнфоКлас ТВ» або сторінка <code>/tv</code>).</p>
+      <label>Код з екрана<input id="tvcode" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="123 456" class="pw-big-input"></label>
+      <label>Назва<input id="tvname" placeholder="Напр.: ТВ біля дошки" maxlength="60"></label>
+      <div class="row"><button class="btn primary" id="tvgo">Підключити</button></div>`);
+    $('#tvcode', m.el).focus();
+    $('#tvgo', m.el).onclick = async () => {
+      const r = await api('/tv/claim', { body: { code: $('#tvcode', m.el).value, name: $('#tvname', m.el).value } });
+      m.close(); toast(`📺 «${r.name}» підключено`, 'ok'); render();
+    };
+  };
+  $$('[data-tvren]', main).forEach(b => b.onclick = async () => { const n = prompt('Назва телевізора', b.dataset.name); if (n) { await api('/tvs/' + b.dataset.tvren, { method: 'PUT', body: { name: n } }); render(); } });
+  $$('[data-tvdel]', main).forEach(b => b.onclick = async () => { if (confirm('Відключити телевізор? Щоб підключити знову, знадобиться новий код.')) { await del('/tvs/' + b.dataset.tvdel); render(); } });
+  onLeave(listen('live', debounce(e => { if (location.hash === '#/devices' && !document.querySelector('.modal-bg')) render(); }, 800)));
 }
 
 async function settingsPage() {

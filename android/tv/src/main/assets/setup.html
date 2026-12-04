@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ІнфоКлас ТВ</title>
+<style>
+  body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center; font: 3.2vh/1.5 system-ui, sans-serif; background: #0b1020; color: #e9ecf5; }
+  .card { width: 70vw; max-width: 1100px; } h1 { font-size: 6vh; margin: 0 0 1vh; } h1 b { color: #91a7ff; } p { opacity: .8; margin: 1vh 0; }
+  input { width: 100%; box-sizing: border-box; font: inherit; font-size: 4vh; padding: 1.6vh 2vh; border-radius: 1.4vh; border: .4vh solid #364fc7; background: #141b33; color: #fff; }
+  button { font: inherit; font-weight: 700; padding: 1.6vh 3vh; margin: 2vh 1.5vh 0 0; border-radius: 1.4vh; border: .4vh solid #364fc7; background: #141b33; color: #fff; }
+  button.p { background: #3b5bdb; border-color: #3b5bdb; }
+  :focus { outline: .5vh solid #ffd43b; outline-offset: .4vh; }
+  label.cb { display: flex; gap: 1.5vh; align-items: center; margin-top: 2vh; } label.cb input { width: 3.5vh; height: 3.5vh; }
+  code { background: #1c2547; padding: .2vh 1vh; border-radius: .8vh; } #msg { min-height: 4vh; color: #ffd43b; }
+</style></head>
+<body><form class="card" id="f">
+  <h1>📺 Інфо<b>Клас</b> ТВ</h1>
+  <p>Телевізор класу показуватиме презентацію, відео й екран вчителя. Вкажіть адресу сервера школи — ту саму, що на ПК учнів, напр. <code>192.168.1.10:3000</code></p>
+  <input id="u" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="192.168.1.10:3000">
+  <label class="cb"><input type="checkbox" id="a" checked> Запускати самостійно після ввімкнення телевізора</label>
+  <div><button class="p" id="go">✓ Підключитися</button><button type="button" id="sc">🔍 Знайти сервер у мережі</button></div>
+  <p id="msg"></p>
+  <p style="font-size:2.4vh">Телевізор має бути в тій самій мережі (Wi-Fi або кабель), що й сервер. Кнопка «Назад» або «Меню» на пульті — повернутися до налаштувань.</p>
+</form>
+<script>
+  var cur = new URLSearchParams(location.search).get('current') || (window.InfoKlasTV ? InfoKlasTV.server() : '');
+  var u = document.getElementById('u'), msg = document.getElementById('msg');
+  u.value = cur.replace(/^http:\/\//, '');
+  if (window.InfoKlasTV) document.getElementById('a').checked = InfoKlasTV.autostart();
+  (cur ? document.getElementById('go') : u).focus();
+  document.getElementById('f').onsubmit = function (e) { e.preventDefault(); if (!u.value.trim()) { u.focus(); return; } msg.textContent = 'Підключення…'; InfoKlasTV.saveServer(u.value, document.getElementById('a').checked); };
+  document.getElementById('sc').onclick = function () { msg.textContent = '🔍 Шукаю сервер ІнфоКлас у мережі… (до 40 секунд)'; InfoKlasTV.scan(); };
+  window.onFound = function (url) {
+    if (url) { u.value = url.replace(/^http:\/\//, ''); msg.textContent = '✓ Знайдено: ' + url + ' — натисніть «Підключитися»'; document.getElementById('go').focus(); }
+    else msg.textContent = 'Сервер не знайдено. Введіть адресу вручну (її показує вчителю сторінка 🔒 Комп\'ютери).';
+  };
+</script></body></html>

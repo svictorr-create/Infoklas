@@ -1,6 +1,7 @@
 // Кабінет учня
 import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber } from './core.js';
-import { initStudentDemo, applyMode } from './demo.js';
+import { initStudentDemo, applyMode, alongStepId } from './demo.js';
+window.addEventListener('infoklas:along', () => drawSteps());
 
 let shellFn = null;
 let cur = null;          // поточний урок на екрані
@@ -262,9 +263,13 @@ function drawSteps() {
     // Покроковий режим: виконані згорнуті, поточний великий, наступні лише заголовком
     const doneBefore = cur.steps.slice(0, curIdx);
     html = (doneBefore.length ? `<details class="done-list"><summary>✅ Виконано кроків: ${doneBefore.length}</summary>${doneBefore.map((s, i) => stepHtml(s, i, curIdx)).join('')}</details>` : '')
-      + stepHtml(cur.steps[curIdx], curIdx, curIdx)
-      + (curIdx < total - 1 ? `<div class="next-hint">Далі ще ${total - curIdx - 1} крок(ів). Постав ✓, коли виконаєш цей.</div>` : '');
-    html += cur.steps.slice(curIdx + 1).filter(s => s.done).map(s => stepHtml(s, cur.steps.indexOf(s), curIdx)).join('');
+      + stepHtml(cur.steps[curIdx], curIdx, curIdx);
+    // 👣 «Виконуємо разом»: учитель уже показує наступні кроки — учень бачить їх усі до поточного кроку вчителя
+    const ai = cur.steps.findIndex(s => s.id === alongStepId());
+    const upTo = Math.max(curIdx, ai);
+    html += cur.steps.slice(curIdx + 1, upTo + 1).map(s => stepHtml(s, cur.steps.indexOf(s), curIdx)).join('');
+    html += (upTo < total - 1 ? `<div class="next-hint">Далі ще ${total - upTo - 1} крок(ів). Постав ✓, коли виконаєш цей.</div>` : '');
+    html += cur.steps.slice(upTo + 1).filter(s => s.done).map(s => stepHtml(s, cur.steps.indexOf(s), curIdx)).join('');
   }
   $('#steps').innerHTML = total ? html : '<p class="muted">У цьому уроці немає практичної роботи.</p>';
   bindStepEvents($('#steps'));

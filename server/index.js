@@ -59,7 +59,7 @@ function auth(req, res, next) {
   next();
 }
 const teacher = (req, res, next) => (req.user.role === 'teacher' ? next() : res.status(403).json({ error: 'Лише для вчителя' }));
-const h = fn => (req, res) => { try { const r = fn(req, res); if (r !== undefined) res.json(r); } catch (e) { console.error(e); res.status(400).json({ error: e.message }); } };
+const h = fn => (req, res) => { try { const r = fn(req, res); if (r !== undefined) res.json(r); } catch (e) { if (!e.status) console.error(e); res.status(e.status || 400).json({ error: e.message }); } };
 const bad = msg => { throw new Error(msg); };
 
 app.post('/api/login', h((req, res) => {
@@ -505,6 +505,7 @@ app.post('/api/sessions', auth, teacher, h(req => {
   const lesson = get('SELECT title FROM lessons WHERE id=?', lesson_id);
   io.to('class:' + class_id).emit('session', { id, lesson_id, mode: 'work', title: lesson?.title });
   io.to('devices').emit('lab:mode', { mode: 'work', session_id: id });
+  tvFrame = null; io.to('tvs').emit('tv:refresh');
   // Кіоски, що стартували заблокованими (автозапуск в обліковому записі учня), розблоковуються на початку уроку
   if (setting('unlock_on_start', true)) {
     run('UPDATE devices SET locked=0');
@@ -525,6 +526,7 @@ function endSession(id, closeSessions = false) {
   for (const st of studentsOf(s.class_id)) run("INSERT OR IGNORE INTO attendance(session_id,student_id,status) VALUES(?,?,'absent')", id, st.id);
   io.to('class:' + s.class_id).emit('session', null);
   io.to('devices').emit('lab:mode', { mode: 'none' });
+  tvFrame = null; io.to('tvs').emit('tv:refresh');
   // кіоски закриваються/блокуються трохи пізніше, щоб учні встигли зберегти роботу
   if (closeSessions) setTimeout(closeKiosksAfterLesson, 8000); else closeKiosksAfterLesson();
 }
@@ -540,6 +542,7 @@ app.post('/api/sessions/:id/cancel', auth, teacher, h(req => {
   const s = get('SELECT * FROM sessions WHERE id=?', req.params.id);
   run("UPDATE sessions SET status='cancelled', cancel_reason=?, mode='work', ended_at=CURRENT_TIMESTAMP WHERE id=?", req.body.reason || 'Повітряна тривога', s.id);
   io.to('class:' + s.class_id).emit('session', null);
+  tvFrame = null; io.to('tvs').emit('tv:refresh');
   io.to('devices').emit('lab:mode', { mode: 'none' });
   closeKiosksAfterLesson();
   for (const st of studentsOf(s.class_id)) notifyStudent(st.id, `Урок «${get('SELECT title FROM lessons WHERE id=?', s.lesson_id)?.title}» не завершено (${req.body.reason || 'тривога'}). Можна виконати вдома — прогрес збережено.`, `#/lesson/${s.lesson_id}`);
@@ -581,7 +584,7 @@ app.get('/api/sessions/:id/live', auth, teacher, h(req => {
   const links = all('SELECT * FROM session_links WHERE session_id=? ORDER BY id DESC', s.id);
   const kiosks = Object.fromEntries(all('SELECT id, computer_no, locked, name FROM devices').map(d => [d.computer_no, { online: deviceSockets.has(d.id), locked: !!d.locked, name: d.name }]));
   s.ai = aiPolicyOf(s);
-  return { session: s, lesson, students, help, finishes, links, kiosks, ai_levels: AI.LEVELS, closeKiosk: setting('close_kiosk_on_end', true), computers: s.computers || setting('computers', 10) };
+  return { session: s, lesson, students, help, finishes, links, kiosks, tvs: get('SELECT COUNT(*) n FROM tvs').n, tvs_online: tvSockets.size, ai_levels: AI.LEVELS, closeKiosk: setting('close_kiosk_on_end', true), computers: s.computers || setting('computers', 10) };
 }));
 
 // Змінити кількість комп'ютерів посеред уроку (зламався ПК тощо)
@@ -661,6 +664,8 @@ app.post('/api/sessions/:id/mode', auth, teacher, h(req => {
   if (mode === 'work') focusAlerts.clear();
   io.to('class:' + s.class_id).emit('mode', { session_id: s.id, mode, demo });
   io.to('devices').emit('lab:mode', { mode, session_id: s.id });
+  if (mode !== 'demo') tvFrame = null;
+  io.to('tvs').emit('tv:refresh');
   return { ok: true };
 }));
 // Дозволити / заборонити ШІ прямо під час уроку
@@ -1316,9 +1321,88 @@ app.get('/api/device/state', h(req => {
 }));
 
 // ======================================================================
+// Телевізори класу: підключення за кодом з екрана ТВ, стан для показу
+// ======================================================================
+const tvSockets = new Map();   // socketId -> tvId
+let tvFrame = null;            // остання сторінка презентації (картинка) — для ТВ, що підключився посеред показу
+const tvPairs = new Map();     // token -> { code, exp, key? }
+const tvByKey = key => (key ? get('SELECT * FROM tvs WHERE key=?', String(key)) : null);
+const tvByReq = req => tvByKey(U.parseCookies(req.headers.cookie).tvk);
+const tvCookie = (req, key) => `tvk=${key}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${3600 * 24 * 3650}${req.secure ? '; Secure' : ''}`;
+function cleanPairs() { const now = Date.now(); for (const [k, p] of tvPairs) if (p.exp < now) tvPairs.delete(k); }
+
+// ТВ просить код підключення (показує його на екрані великими цифрами)
+app.post('/api/tv/pair', h(() => {
+  cleanPairs();
+  if (tvPairs.size > 50) bad('Забагато запитів на підключення. Спробуйте за кілька хвилин.');
+  let code; do { code = String(crypto.randomInt(100000, 1000000)); } while ([...tvPairs.values()].some(p => p.code === code));
+  const token = crypto.randomBytes(16).toString('hex');
+  tvPairs.set(token, { code, exp: Date.now() + 15 * 60 * 1000 });
+  return { code, token, expires_in: 900 };
+}));
+// ТВ чекає, поки вчитель введе код; після підтвердження отримує постійний ключ (cookie)
+app.get('/api/tv/pair/:token', (req, res) => {
+  cleanPairs();
+  const p = tvPairs.get(req.params.token);
+  if (!p) return res.status(410).json({ error: 'Код застарів' });
+  if (!p.key) return res.json({ waiting: true });
+  tvPairs.delete(req.params.token);
+  res.setHeader('Set-Cookie', tvCookie(req, p.key));
+  res.json({ ok: true, key: p.key });
+});
+// Вчитель вводить код з екрана телевізора
+app.post('/api/tv/claim', auth, teacher, h(req => {
+  cleanPairs();
+  const code = String(req.body.code || '').replace(/\D/g, '');
+  const p = [...tvPairs.values()].find(x => x.code === code && !x.key);
+  if (!p) bad('Код не знайдено або він застарів. Перевірте цифри на екрані телевізора.');
+  const name = String(req.body.name || '').trim().slice(0, 60) || 'Телевізор ' + (get('SELECT COUNT(*) n FROM tvs').n + 1);
+  p.key = crypto.randomBytes(24).toString('hex');
+  const id = run('INSERT INTO tvs(name,key) VALUES(?,?)', name, p.key).lastInsertRowid;
+  io.to('teacher').emit('devices:changed');
+  return { ok: true, id, name };
+}));
+app.get('/api/tvs', auth, teacher, h(() => {
+  const on = new Set(tvSockets.values());
+  return all('SELECT id, name, last_seen, created_at FROM tvs ORDER BY id').map(t => ({ ...t, online: on.has(t.id) }));
+}));
+app.put('/api/tvs/:id', auth, teacher, h(req => {
+  run('UPDATE tvs SET name=? WHERE id=?', String(req.body.name || '').trim().slice(0, 60) || 'Телевізор', req.params.id);
+  return { ok: true };
+}));
+app.delete('/api/tvs/:id', auth, teacher, h(req => {
+  run('DELETE FROM tvs WHERE id=?', req.params.id);
+  io.to('tv:' + req.params.id).emit('tv:unpaired');
+  for (const [sid, tid] of tvSockets) if (tid === +req.params.id) io.sockets.sockets.get(sid)?.disconnect(true);
+  return { ok: true };
+}));
+// Що зараз показувати на телевізорі
+app.get('/api/tv/state', h(req => {
+  const t = tvByReq(req);
+  if (!t) { const e = new Error('Телевізор не підключено'); e.status = 401; throw e; }
+  const s = get(`SELECT s.id, s.mode, s.demo, c.name class_name, l.title lesson_title FROM sessions s
+    JOIN classes c ON c.id=s.class_id LEFT JOIN lessons l ON l.id=s.lesson_id WHERE s.status='active' ORDER BY s.id DESC LIMIT 1`);
+  if (s) {
+    s.demo = JSON.parse(s.demo || '{}');
+    if (s.demo.material_id) s.demo.material = get('SELECT id, kind, title, url, mime FROM materials WHERE id=?', s.demo.material_id);
+  }
+  const frame = s && tvFrame && tvFrame.session_id === s.id ? tvFrame : null;
+  return { tv: { id: t.id, name: t.name }, session: s || null, frame };
+}));
+app.get('/tv', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'tv.html')));
+
+// ======================================================================
 // Статика
 // ======================================================================
 app.use('/uploads/screens', auth, teacher, express.static(path.join(UPLOADS, 'screens')));
+// Телевізор (без облікового запису) може відкривати лише матеріали уроків (відео, зображення презентації)
+const uploadsStatic = express.static(UPLOADS);
+app.use('/uploads', (req, res, next) => {
+  if (U.verifyToken(U.parseCookies(req.headers.cookie).tok) || !tvByReq(req)) return next();
+  let p; try { p = decodeURIComponent(req.path); } catch { return next(); }
+  if (get('SELECT 1 FROM materials WHERE url=?', '/uploads' + p)) return uploadsStatic(req, res, next);
+  next();
+});
 app.use('/uploads', auth, express.static(UPLOADS));
 app.use('/vendor/pdfjs', express.static(path.join(__dirname, '..', 'node_modules', 'pdfjs-dist', 'build')));
 app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -1331,6 +1415,11 @@ const deviceSockets = new Map(); // deviceId -> socketId
 const expectedExit = new Set();   // кіоски, які закрито за командою вчителя (не тривога)
 
 io.use((socket, next) => {
+  if (socket.handshake.auth?.tv) {
+    const t = tvByKey(U.parseCookies(socket.handshake.headers.cookie).tvk || socket.handshake.auth?.tvKey);
+    if (!t) return next(new Error('tv'));
+    socket.tv = t; return next();
+  }
   const dk = socket.handshake.auth?.deviceKey;
   if (dk) {
     const d = deviceByKey(dk); if (!d) return next(new Error('device'));
@@ -1345,6 +1434,21 @@ io.use((socket, next) => {
 });
 
 io.on('connection', socket => {
+  if (socket.tv) {
+    const t = socket.tv;
+    tvSockets.set(socket.id, t.id);
+    socket.join('tvs'); socket.join('tv:' + t.id);
+    run('UPDATE tvs SET last_seen=CURRENT_TIMESTAMP WHERE id=?', t.id);
+    io.to('teacher').emit('devices:changed');
+    socket.on('disconnect', () => { tvSockets.delete(socket.id); run('UPDATE tvs SET last_seen=CURRENT_TIMESTAMP WHERE id=?', t.id); io.to('teacher').emit('devices:changed'); });
+    // трансляція екрана вчителя: телевізор — ще один глядач (як учнівський ПК)
+    socket.on('rtc:want', () => io.to('teacher').emit('rtc:want', { sid: socket.id, tv: t.id }));
+    socket.on('rtc:signal', ({ to, data } = {}) => {
+      const target = io.sockets.sockets.get(to);
+      if (target?.user?.role === 'teacher') target.emit('rtc:signal', { from: socket.id, data });
+    });
+    return;
+  }
   if (socket.device) {
     const d = socket.device;
     deviceSockets.set(d.id, socket.id);
@@ -1396,6 +1500,14 @@ io.on('connection', socket => {
     const s = get("SELECT * FROM sessions WHERE id=?", data.session_id); if (!s) return;
     run('UPDATE sessions SET demo=? WHERE id=?', JSON.stringify(data.demo || {}), s.id);
     io.to('class:' + s.class_id).emit('demo:state', data.demo);
+    io.to('tvs').emit('demo:state', data.demo);
+  });
+  // Сторінка PDF-презентації, яку браузер вчителя вже намалював, — картинкою на телевізори
+  // (телевізорам не потрібен PDF.js: працює навіть на старих смарт-ТВ)
+  socket.on('tv:frame', data => {
+    if (u.role !== 'teacher' || !data || typeof data.img !== 'string' || !data.img.startsWith('data:image/') || data.img.length > 3_000_000) return;
+    tvFrame = { session_id: +data.session_id, material_id: +data.material_id, page: +data.page || 1, img: data.img };
+    io.to('tvs').emit('tv:frame', tvFrame);
   });
 
   // WebRTC-сигналізація для демонстрації екрана вчителя (1 -> багато)

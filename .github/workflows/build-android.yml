@@ -1,4 +1,4 @@
-# Збірка Android-додатку вчителя (APK). Запуск: Actions → «Додаток вчителя (APK)» → Run workflow.
+# Збірка Android-додатків: вчителя (телефон) і «ІнфоКлас ТВ» (Android TV у класі). Запуск: Actions → «Додаток вчителя (APK)» → Run workflow.
 # Щоб оновлення ставилися поверх уже встановленого додатку, APK має підписуватися ТИМ САМИМ ключем:
 # додайте в Settings → Secrets and variables → Actions два секрети:
 #   INFOKLAS_KEYSTORE_B64      — файл ключа (infoklas-teacher.jks), закодований у base64
@@ -29,6 +29,10 @@ jobs:
           INFOKLAS_KEYSTORE_PASSWORD: ${{ secrets.INFOKLAS_KEYSTORE_PASSWORD }}
           INFOKLAS_VERSION_CODE: ${{ github.run_number }}
         run: gradle assembleRelease --no-daemon
-      - run: mv android/app/build/outputs/apk/release/app-release.apk "InfoKlas-Vchytel-1.0.${{ github.run_number }}.apk"
+      - run: |
+          mv android/app/build/outputs/apk/release/app-release.apk "InfoKlas-Vchytel-1.0.${{ github.run_number }}.apk"
+          mv android/tv/build/outputs/apk/release/tv-release.apk "InfoKlas-TV-1.0.${{ github.run_number }}.apk"
       - uses: actions/upload-artifact@v4
-        with: { name: infoklas-vchytel-apk, path: '*.apk' }
+        with: { name: infoklas-vchytel-apk, path: 'InfoKlas-Vchytel-*.apk' }
+      - uses: actions/upload-artifact@v4
+        with: { name: infoklas-tv-apk, path: 'InfoKlas-TV-*.apk' }

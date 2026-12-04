@@ -6,11 +6,15 @@
     3 — показати пароль вчителя
     4 — змінити пароль вчителя
     5 — видалити сервер (з даними або без)
+    6 — зберегти архів даних (резервна копія / перенесення на інший ПК)
+    7 — відновити дані з архіву (перенесення сервера з іншого ПК)
 
   Без меню (від імені адміністратора, з теки проєкту):
     Set-ExecutionPolicy -Scope Process Bypass -Force
     .\deploy\windows\install-server.ps1 -TeacherPassword "надійний-пароль"
     .\deploy\windows\install-server.ps1 -Uninstall          # видалити (дані залишаться)
+    .\deploy\windows\install-server.ps1 -Backup             # архів даних у «Документи»
+    .\deploy\windows\install-server.ps1 -Restore D:\InfoKlas-arhiv-20261204-1700.zip
     .\deploy\windows\install-server.ps1 -Uninstall -PurgeData  # видалити разом з даними (архів бази — у Документах)
 
   Встановлення:
@@ -27,6 +31,8 @@ param(
   [switch]$Menu,
   [switch]$Uninstall,
   [switch]$PurgeData,
+  [switch]$Backup,
+  [string]$Restore = "",
   [string]$Source = ""        # тека з новою версією (для оновлення з GitHub)
 )
 $ErrorActionPreference = "Stop"
@@ -252,7 +258,7 @@ function Uninstall-Server([bool]$purge, [bool]$ask) {
         if (-not $docs -or -not (Test-Path $docs)) { $docs = $env:PUBLIC }
         $zip = Join-Path $docs ("InfoKlas-arhiv-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
         try {
-          Compress-Archive -Path (Join-Path $data "*") -DestinationPath $zip -Force
+          $null = Zip-Folder $data $zip @()
           Write-Host "   Архів даних (про всяк випадок): $zip" -ForegroundColor Green
         } catch {
           Write-Host "   Не вдалося створити архів даних: $($_.Exception.Message)" -ForegroundColor Red
@@ -281,7 +287,163 @@ function Uninstall-Server([bool]$purge, [bool]$ask) {
   Write-Host "  Їх можна видалити окремо: «Параметри» → «Програми» або winget uninstall OpenJS.NodeJS.LTS / NSSM.NSSM"
 }
 
+# ---------- Архів даних і відновлення (перенесення сервера на інший ПК) ----------
+# Архів — звичайний ZIP із вмістом теки data: база school.db, файли уроків і робіт учнів (uploads),
+# пароль вчителя. Резервні копії (data\backup) в архів не входять. ZIP пишеться засобами .NET —
+# працює з великими відео й українськими назвами файлів.
+function Zip-Folder([string]$dir, [string]$zipPath, [string[]]$skip) {
+  Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+  if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+  $root = (Resolve-Path $dir).Path.TrimEnd('\')
+  $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+  try {
+    $files = Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
+      $rel = $_.FullName.Substring($root.Length + 1)
+      -not ($skip | Where-Object { $rel -eq $_ -or $rel.StartsWith($_ + '\') })
+    }
+    $n = 0
+    foreach ($f in $files) {
+      $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
+      $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+      $n++
+    }
+    return $n
+  } finally { $zip.Dispose() }
+}
+function Stop-InfoKlas { if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { if (Get-Command nssm -ErrorAction SilentlyContinue) { nssm stop InfoKlas 2>$null | Out-Null } else { Stop-Service InfoKlas -Force -ErrorAction SilentlyContinue }; Start-Sleep 2; return $true }; return $false }
+function Start-InfoKlas { if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { if (Get-Command nssm -ErrorAction SilentlyContinue) { nssm start InfoKlas 2>$null | Out-Null } else { Start-Service InfoKlas -ErrorAction SilentlyContinue } } }
+function Docs-Dir { $d = [Environment]::GetFolderPath("MyDocuments"); if (-not $d -or -not (Test-Path $d)) { $d = $env:PUBLIC }; return $d }
+
+function Backup-Data([string]$target = "") {
+  $data = Join-Path $InstallDir "data"
+  if (-not (Test-Path (Join-Path $data "school.db"))) { Write-Host "Даних ІнфоКлас на цьому ПК немає ($data\school.db)." -ForegroundColor Yellow; return $null }
+  if (-not $target) { $target = Join-Path (Docs-Dir) ("InfoKlas-arhiv-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".zip") }
+  Write-Host "== Архів даних" -ForegroundColor Cyan
+  # службу зупиняємо на час архівування, щоб база була цілісною (учні на ~хвилину втратять зв'язок)
+  $wasRunning = Stop-InfoKlas
+  try { $n = Zip-Folder $data $target @("backup") }
+  finally { if ($wasRunning) { Start-InfoKlas } }
+  $size = [math]::Round((Get-Item $target).Length / 1MB, 1)
+  Write-Host "   Готово: $target  ($n файлів, $size МБ)" -ForegroundColor Green
+  Write-Host "   Скопіюйте цей файл на флешку. На новому ПК: install-server.bat → «7 — Відновити дані з архіву»."
+  return $target
+}
+
+# Пошук архівів: Документи, Робочий стіл, Завантаження, корені флешок і дисків
+function Find-Archives {
+  $dirs = @((Docs-Dir), [Environment]::GetFolderPath("Desktop"), (Join-Path $env:USERPROFILE "Downloads"), $env:PUBLIC, (Join-Path $env:PUBLIC "Documents"))
+  try { $dirs += (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -and $_.Root -ne "$env:SystemDrive\" } | ForEach-Object { $_.Root }) } catch {}
+  $dirs += "$env:SystemDrive\"
+  $found = @()
+  foreach ($d in ($dirs | Where-Object { $_ } | Select-Object -Unique)) {
+    if (Test-Path $d) { $found += Get-ChildItem -LiteralPath $d -Filter "InfoKlas-arhiv-*.zip" -File -ErrorAction SilentlyContinue }
+  }
+  return @($found | Sort-Object LastWriteTime -Descending | Select-Object -First 9)
+}
+function Pick-Archive {
+  $list = Find-Archives
+  Write-Host ""
+  Write-Host "  Звідки відновити дані?" -ForegroundColor Yellow
+  for ($i = 0; $i -lt $list.Count; $i++) {
+    Write-Host ("  {0} — {1}  ({2:dd.MM.yyyy HH:mm}, {3} МБ)" -f ($i + 1), $list[$i].FullName, $list[$i].LastWriteTime, [math]::Round($list[$i].Length / 1MB, 1))
+  }
+  if (-not $list.Count) { Write-Host "  (архівів InfoKlas-arhiv-*.zip у Документах, на Робочому столі, у Завантаженнях і на флешках не знайдено)" }
+  Write-Host "  В — вибрати файл у вікні (ZIP-архів або файл бази school.db)"
+  Write-Host "  або вставте повний шлях до файлу; 0 — скасувати"
+  $a = (Read-Host "  Ваш вибір").Trim().Trim('"')
+  if (-not $a -or $a -eq "0") { return $null }
+  if ($a -match '^\d$' -and [int]$a -ge 1 -and [int]$a -le $list.Count) { return $list[[int]$a - 1].FullName }
+  if ($a -in @("В", "в", "B", "b")) {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms
+      $dlg = New-Object System.Windows.Forms.OpenFileDialog
+      $dlg.Title = "Архів даних ІнфоКлас"
+      $dlg.Filter = "Архів ІнфоКлас (*.zip;school.db)|*.zip;school.db|Усі файли (*.*)|*.*"
+      $dlg.InitialDirectory = Docs-Dir
+      if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.FileName }
+    } catch { Write-Host "  Вікно вибору файлу недоступне — вставте шлях вручну." -ForegroundColor Yellow }
+    return $null
+  }
+  return $a
+}
+
+function Restore-Data([string]$src, [bool]$ask) {
+  if (-not $src) { $src = Pick-Archive }
+  if (-not $src) { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+  if (-not (Test-Path -LiteralPath $src)) { Write-Host "Файл не знайдено: $src" -ForegroundColor Red; return }
+  $tmp = Join-Path $env:TEMP ("infoklas-restore-" + (Get-Random))
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  try {
+    # 1. Розпакувати й перевірити
+    Write-Host "== 1. Перевірка архіву" -ForegroundColor Cyan
+    $item = Get-Item -LiteralPath $src
+    if ($item.PSIsContainer) { $srcDir = $item.FullName }
+    elseif ($item.Name -ieq "school.db") { Copy-Item -LiteralPath $item.FullName (Join-Path $tmp "school.db"); $srcDir = $tmp }
+    else {
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      try { [System.IO.Compression.ZipFile]::ExtractToDirectory($item.FullName, $tmp) }
+      catch { Write-Host "   Це не ZIP-архів або він пошкоджений: $($_.Exception.Message)" -ForegroundColor Red; return }
+      $srcDir = $tmp
+    }
+    # school.db може лежати в корені архіву або у вкладеній теці (наприклад data\)
+    $db = Get-ChildItem -LiteralPath $srcDir -Recurse -Filter "school.db" -File -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+    if (-not $db) { Write-Host "   В архіві немає бази даних school.db — це не архів ІнфоКлас." -ForegroundColor Red; return }
+    $dataSrc = $db.DirectoryName
+    $fs = [System.IO.File]::OpenRead($db.FullName); $hb = New-Object byte[] 15; $null = $fs.Read($hb, 0, 15); $fs.Close()
+    $hdr = [System.Text.Encoding]::ASCII.GetString($hb)
+    if ($hdr -ne "SQLite format 3") { Write-Host "   school.db пошкоджено (це не база SQLite)." -ForegroundColor Red; return }
+    $up = Join-Path $dataSrc "uploads"
+    $nUp = if (Test-Path $up) { @(Get-ChildItem -LiteralPath $up -Recurse -File).Count } else { 0 }
+    Write-Host ("   База: {0} МБ, від {1:dd.MM.yyyy HH:mm}; файлів уроків і робіт: {2}" -f [math]::Round($db.Length / 1MB, 1), $db.LastWriteTime, $nUp)
+
+    $data = Join-Path $InstallDir "data"
+    $hasData = Test-Path (Join-Path $data "school.db")
+    if ($ask) {
+      Write-Host ""
+      if ($hasData) { Write-Host "  УВАГА: поточні дані цього сервера буде ЗАМІНЕНО даними з архіву." -ForegroundColor Yellow; Write-Host "  (перед заміною вони зберігаються в $data\backup)" }
+      if ((Read-Host "  Відновити? (так/ні)") -notin @("так", "Так", "ТАК", "т", "y", "yes")) { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+    }
+
+    # 2. Зберегти поточні дані
+    $wasRunning = Stop-InfoKlas
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    if ($hasData) {
+      Write-Host "== 2. Збереження поточних даних" -ForegroundColor Cyan
+      $bk = Join-Path $data "backup"
+      New-Item -ItemType Directory -Force -Path $bk | Out-Null
+      $prev = Join-Path $bk ("pered-vidnovlennyam-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
+      $null = Zip-Folder $data $prev @("backup")
+      Write-Host "   $prev"
+    }
+
+    # 3. Замінити дані (тека backup залишається)
+    Write-Host "== 3. Відновлення даних" -ForegroundColor Cyan
+    Get-ChildItem -LiteralPath $data -Force | Where-Object { $_.Name -ne "backup" } | Remove-Item -Recurse -Force
+    Get-ChildItem -LiteralPath $dataSrc -Force | Where-Object { $_.Name -ne "backup" } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $data -Recurse -Force }
+    if (-not (Test-Path (Join-Path $data "school.db"))) { throw "school.db не скопійовано" }
+    Write-Host "   Дані скопійовано в $data" -ForegroundColor Green
+
+    # 4. Запуск
+    if (Installed) {
+      if ($wasRunning -or (Get-Service InfoKlas -ErrorAction SilentlyContinue)) { Start-InfoKlas; Start-Sleep 3 }
+      try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 "http://localhost:$Port/"; Write-Host "   Сервер працює з відновленими даними: http://localhost:$Port" -ForegroundColor Green }
+      catch { Write-Host "   Сервер не відповідає. Журнал: $InstallDir\logs\server.log" -ForegroundColor Yellow }
+      $null = Show-TeacherPassword
+    } else {
+      Write-Host ""
+      Write-Host "  Сервер на цьому ПК ще не встановлено. Дані вже на місці — встановлення їх підхопить." -ForegroundColor Yellow
+      if ((Read-Host "  Встановити сервер зараз? (так/ні)") -in @("так", "Так", "ТАК", "т", "y", "yes")) { if ($HasSrc) { Install-Server } else { Update-FromGitHub } }
+    }
+    Write-Host ""
+    Write-Host "Готово! Класи, учні, журнал, уроки й роботи перенесено. Пароль вчителя — той самий, що був на старому сервері." -ForegroundColor Green
+    Write-Host "  Кіоски на учнівських ПК підключаються за адресою сервера. Найпростіше — дати цьому ПК ту саму IP-адресу,"
+    Write-Host "  що була в старого сервера (у налаштуваннях роутера). Інакше — нова адреса в кіосках і додатку вчителя."
+  } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+}
+
 # ---------- Запуск ----------
+if ($Backup) { $null = Backup-Data; exit 0 }
+if ($Restore) { Restore-Data $Restore $false; exit 0 }
 if ($Uninstall) { Uninstall-Server ([bool]$PurgeData) $false; exit 0 }
 if (-not $Menu) { if ($HasSrc) { Install-Server } else { Update-FromGitHub }; exit 0 }
 
@@ -299,6 +461,8 @@ while ($true) {
     Write-Host "  4 — Змінити пароль вчителя"
   }
   if ($ver -or (Test-Path $InstallDir) -or (Get-Service InfoKlas -ErrorAction SilentlyContinue)) { Write-Host "  5 — Видалити сервер" }
+  if (Test-Path (Join-Path $InstallDir "data\school.db")) { Write-Host "  6 — Зберегти архів даних (резервна копія / перенесення на інший ПК)" }
+  Write-Host "  7 — Відновити дані з архіву (перенесення сервера з іншого ПК)"
   Write-Host "  0 — Вихід"
   $c = Read-Host "  Ваш вибір"
   try {
@@ -308,6 +472,8 @@ while ($true) {
       "3" { if ($ver) { $null = Show-TeacherPassword } }
       "4" { if ($ver) { Set-TeacherPassword (Ask-NewPassword); $null = Show-TeacherPassword } }
       "5" { Uninstall-Server $false $true }
+      "6" { $null = Backup-Data }
+      "7" { Restore-Data "" $true }
       "0" { exit 0 }
       default { }
     }

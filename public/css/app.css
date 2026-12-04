@@ -394,3 +394,5 @@ pre.cmd { background: #1d2433; color: #e9ecf3; padding: 10px 12px; border-radius
 .pin-in { width: 120px !important; font-size: 1.6rem; letter-spacing: .5em; text-align: center; font-family: ui-monospace, Consolas, monospace; }
 .pin-err { color: #c0392b; min-height: 1.3em; font-weight: 600; }
 .pcard-pin { margin-top: 4px; font-size: 1.1em; } .pcard-pin code { font-size: 1.2em; letter-spacing: .15em; }
+
+.end-lesson { text-align: center; padding: 20px 10px; }

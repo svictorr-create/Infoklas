@@ -1,5 +1,5 @@
 // Кабінет учня
-import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep } from './core.js';
+import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber } from './core.js';
 import { initStudentDemo, applyMode } from './demo.js';
 
 let shellFn = null;
@@ -21,6 +21,19 @@ export function registerStudent(shell) {
 
 export function onStudentSocket(s) {
   initStudentDemo(s);
+  // Вчитель завершив урок і закрив сесії: на ПК класу зберігаємо роботу і виходимо
+  s.on('lesson:end', async d => {
+    if (!d?.close || !pcNumber()) return;
+    const m = modal(`<div class="end-lesson"><div style="font-size:3rem">🏁</div><h2>Урок завершено</h2><p id="end-st">Зберігаю твою роботу…</p></div>`);
+    try {
+      if (cur && state.kiosk?.folder) await Promise.race([sendFolderResults('quiet'), new Promise(r => setTimeout(r, 6000))]);
+      $('#end-st', m.el).textContent = 'Роботу збережено. Виходжу із системи…';
+    } catch { $('#end-st', m.el).textContent = 'Виходжу із системи…'; }
+    await new Promise(r => setTimeout(r, 1500));
+    try { await api('/logout', { body: {} }); } catch {}
+    state.kiosk?.loggedOut?.();
+    location.hash = '#/login'; location.reload();
+  });
   s.on('session', () => { if (['#/', ''].includes(location.hash)) render(); else if (cur) reloadLesson(); });
   s.on('seat', r => { toast(`Твоє місце: ПК ${r.computer_no}, ${r.role === 'driver' ? '⌨️ ти за клавіатурою' : '🧭 ти штурман (підказуєш і перевіряєш)'}`, 'info', 8000); if (cur) reloadLesson(); });
   s.on('group:changed', () => cur && reloadLesson());

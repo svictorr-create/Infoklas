@@ -661,7 +661,23 @@ async function livePage(id) {
     };
     $('#pushf').onclick = filesDialog;
     $('#unl').onclick = async () => { await api('/devices/command', { body: { cmd: 'unlock' } }); toast('Команду розблокування надіслано всім ПК'); };
-    $('#end').onclick = async () => { if (!confirm('Завершити урок? Хто не відмічений — буде записаний як відсутній.' + (L.closeKiosk ? '\nКіоски на всіх ПК закриються.' : ''))) return; stopScreenShare(); await api(`/sessions/${id}/end`, { body: {} }); render(); };
+    $('#end').onclick = () => {
+      const present = L.students.filter(x => x.att && x.att !== 'absent').length;
+      const finished = L.students.filter(x => x.finished?.finished_at).length;
+      const online = L.students.filter(x => x.online?.length).length;
+      const m = modal(`<h3>🏁 Завершити урок</h3>
+        <p>Присутні: <b>${present}</b> з ${L.students.length} · здали роботу: <b>${finished}</b> · зараз у системі: <b>${online}</b></p>
+        <label class="switch"><input type="checkbox" id="endclose" checked> <b>Закрити сесії учнів на ПК класу</b></label>
+        <p class="hint">Кожен ПК надішле вчителю останню версію файлів з робочої папки учня, після чого учні вийдуть із системи. Виконані кроки, позначки й оцінки вже збережено. Наступний клас входить з чистого екрана. Сесії вдома не закриваються.</p>
+        <p class="muted">Хто не відмічений — буде записаний як відсутній.${L.closeKiosk ? ' Кіоски після цього закриються (або заблокуються в записі uchen).' : ''}</p>
+        <div class="row"><button class="btn primary big" id="endgo">🏁 Завершити урок</button><button class="btn ghost" id="endno">Скасувати</button></div>`);
+      $('#endno', m.el).onclick = m.close;
+      $('#endgo', m.el).onclick = async () => {
+        const close = $('#endclose', m.el).checked;
+        stopScreenShare(); await api(`/sessions/${id}/end`, { body: { close_sessions: close } });
+        m.close(); toast(close ? 'Урок завершено. Учні зберігають роботу й виходять із системи.' : 'Урок завершено', 'ok', 6000); render();
+      };
+    };
     $('#alarm').onclick = async () => {
       const reason = prompt('Причина', 'Повітряна тривога'); if (reason === null) return;
       stopScreenShare(); await api(`/sessions/${id}/cancel`, { body: { reason } });

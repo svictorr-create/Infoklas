@@ -39,7 +39,8 @@ let SECRET = null;
 function setSecret(s) { SECRET = s; }
 function b64u(buf) { return Buffer.from(buf).toString('base64url'); }
 function signToken(payload, ttlSec = 60 * 60 * 24 * 30) {
-  const body = b64u(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSec }));
+  const now = Math.floor(Date.now() / 1000);
+  const body = b64u(JSON.stringify({ ...payload, iat: now, exp: now + ttlSec }));
   const sig = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
   return `${body}.${sig}`;
 }

@@ -48,8 +48,11 @@ function auth(req, res, next) {
   const tok = U.parseCookies(req.headers.cookie).tok || (req.headers.authorization || '').replace('Bearer ', '');
   const p = U.verifyToken(tok);
   if (!p) return res.status(401).json({ error: 'Потрібно увійти' });
-  const user = get('SELECT id, role, name, login, class_id, active FROM users WHERE id=?', p.uid);
+  const user = get('SELECT id, role, name, login, class_id, active, pc_logout_at FROM users WHERE id=?', p.uid);
   if (!user || !user.active) return res.status(401).json({ error: 'Обліковий запис вимкнено' });
+  // вчитель завершив урок і закрив сесії учнів на ПК класу — вхід з класу, зроблений до цього, не діє (вдома — діє)
+  if (p.pc && user.pc_logout_at && (p.iat || 0) <= user.pc_logout_at) return res.status(401).json({ error: 'Урок завершено — увійди знову' });
+  delete user.pc_logout_at;
   req.user = user;
   req.pc = p.pc || null;          // номер комп'ютера в класі (якщо вхід з класу)
   req.client = p.client || 'web';
@@ -509,14 +512,21 @@ app.post('/api/sessions', auth, teacher, h(req => {
   }
   return { id };
 }));
-function endSession(id) {
+function endSession(id, closeSessions = false) {
   const s = get('SELECT * FROM sessions WHERE id=?', id); if (!s) return;
+  if (closeSessions && s.status === 'active') {
+    // Учні на ПК класу зберігають роботу (файли з робочої папки) і виходять; прогрес кроків уже на сервері.
+    io.to('class:' + s.class_id).emit('lesson:end', { session_id: s.id, close: true });
+    // Сесії, відкриті з ПК класу, перестають діяти (через 10 с — щоб учні встигли надіслати файли)
+    setTimeout(() => run("UPDATE users SET pc_logout_at=? WHERE role='student' AND class_id=?", Math.floor(Date.now() / 1000), s.class_id), 10000);
+  }
   if (s.status === 'active') run("UPDATE sessions SET status='done', mode='work', ended_at=CURRENT_TIMESTAMP WHERE id=?", id);
   // хто не відмічений — відсутній
   for (const st of studentsOf(s.class_id)) run("INSERT OR IGNORE INTO attendance(session_id,student_id,status) VALUES(?,?,'absent')", id, st.id);
   io.to('class:' + s.class_id).emit('session', null);
   io.to('devices').emit('lab:mode', { mode: 'none' });
-  closeKiosksAfterLesson();
+  // кіоски закриваються/блокуються трохи пізніше, щоб учні встигли зберегти роботу
+  if (closeSessions) setTimeout(closeKiosksAfterLesson, 8000); else closeKiosksAfterLesson();
 }
 // Кіоск запускається вручну (через Veyon) — після уроку закриваємо його на всіх ПК, щоб звільнити їх для інших вчителів
 function closeKiosksAfterLesson() {
@@ -524,7 +534,7 @@ function closeKiosksAfterLesson() {
   for (const id of deviceSockets.keys()) expectedExit.add(id);
   io.to('devices').emit('device:exit', { reason: 'lesson-end' }); // кіоски з автозапуску лише блокуються
 }
-app.post('/api/sessions/:id/end', auth, teacher, h(req => { endSession(+req.params.id); return { ok: true }; }));
+app.post('/api/sessions/:id/end', auth, teacher, h(req => { endSession(+req.params.id, req.body.close_sessions !== false); return { ok: true }; }));
 // Урок зірвано/не відбувся (повітряна тривога тощо) — фіксуємо, прогрес не втрачається
 app.post('/api/sessions/:id/cancel', auth, teacher, h(req => {
   const s = get('SELECT * FROM sessions WHERE id=?', req.params.id);

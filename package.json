@@ -1,6 +1,6 @@
 {
   "name": "infoklas",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Навчальна система для уроків інформатики",
   "main": "server/index.js",
   "scripts": {

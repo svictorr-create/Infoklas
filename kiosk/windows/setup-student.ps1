@@ -228,24 +228,86 @@ foreach ($t in $targets) {
   try { Set-Restrictions $h.Root ($For -eq "student"); Write-Host "   $($t.Name)" }
   finally { Close-Hive $h }
 }
-if ($For -eq "all" -and -not $NoAutoStart -and (Test-Path $KioskExe)) {
-  # Спільний автозапуск для всіх; адміністраторам кіоск не запускається (перевірка групи S-1-5-32-544)
-  New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
-  $ps = @(
-    '# ІнфоКлас: запуск кіоску при вході в Windows (усі користувачі, крім адміністраторів)',
-    'if ((whoami /groups /fo csv | Out-String) -match "S-1-5-32-544") { exit }',
-    "Start-Process -FilePath `"$KioskExe`" -ArgumentList `"--from-login`""
-  ) -join "`r`n"
-  [IO.File]::WriteAllText($Launcher, $ps, (New-Object Text.UTF8Encoding $true))
-  Set-Reg $HklmRun "InfoKlasKiosk" "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`"" "String"
-  Write-Host "   автозапуск для всіх користувачів (крім адміністраторів) увімкнено"
-} else {
-  # окремий запис учня (або без автозапуску): спільного автозапуску не потрібно
-  Remove-ItemProperty -Path $HklmRun -Name "InfoKlasKiosk" -ErrorAction SilentlyContinue
-  Remove-Item -Force $Launcher -ErrorAction SilentlyContinue
-}
 Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskFor" $For "String"
 Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskStudent" $(if ($For -eq "student") { $Student } else { "" }) "String"
+Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskAutoStart" $(if ($NoAutoStart) { 0 } else { 1 })
+
+# Тека службових скриптів: змінювати можуть лише адміністратори і SYSTEM
+New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
+icacls $ProgData /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+
+# Запуск кіоску в сеансі користувача (автозапуск «усі користувачі» і перезапуск після оновлення)
+$ps = @'
+# ІнфоКлас: запуск кіоску в сеансі користувача — лише там, де він має працювати
+$m = Get-ItemProperty "HKLM:\SOFTWARE\InfoKlas" -ErrorAction SilentlyContinue
+if (-not $m -or $m.KioskAutoStart -eq 0) { exit }
+if ($m.KioskFor -eq "student") { if ($env:USERNAME -ne $m.KioskStudent) { exit } }
+elseif ((whoami /groups /fo csv | Out-String) -match "S-1-5-32-544") { exit }
+Start-Process -FilePath "$env:ProgramFiles\InfoKlas Kiosk\InfoKlas Kiosk.exe" -ArgumentList "--from-login"
+'@
+[IO.File]::WriteAllText($Launcher, $ps, (New-Object Text.UTF8Encoding $true))
+$launchCmd = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`""
+if ($For -eq "all" -and -not $NoAutoStart -and (Test-Path $KioskExe)) {
+  Set-Reg $HklmRun "InfoKlasKiosk" "powershell.exe $launchCmd" "String"
+  Write-Host "   автозапуск для всіх користувачів (крім адміністраторів) увімкнено"
+} else {
+  Remove-ItemProperty -Path $HklmRun -Name "InfoKlasKiosk" -ErrorAction SilentlyContinue
+}
+
+# ---------- Служба оновлення кіоску ----------
+# Завдання Планувальника від імені SYSTEM: під час запуску ПК і кожні 5 хв питає сервер, чи є нова версія.
+# Оновлює, коли кіоск не працює (або одразу — якщо вчитель натиснув «Оновити кіоск»), і знову запускає його.
+Write-Host "== Служба оновлення кіоску" -ForegroundColor Cyan
+$upd = @'
+# ІнфоКлас: оновлення кіоску з сервера (запускає Планувальник від імені SYSTEM)
+$ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$Exe = "$env:ProgramFiles\InfoKlas Kiosk\InfoKlas Kiosk.exe"
+$Log = "$env:ProgramData\InfoKlas\kiosk-update.log"
+function Log($m) { try { Add-Content -Path $Log -Value ("{0:yyyy-MM-dd HH:mm} {1}" -f (Get-Date), $m) -Encoding UTF8 } catch {} }
+function Ver { if ((Test-Path $Exe) -and ((Get-Item $Exe).VersionInfo.ProductVersion -match '(\d+\.\d+\.\d+)')) { return $Matches[1] }; return "0.0.0" }
+# Адреса сервера і ключ ПК — з налаштувань кіоску в профілі учня
+$cfg = $null
+foreach ($f in Get-ChildItem "$env:SystemDrive\Users\*\AppData\Roaming\infoklas-kiosk\config.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) {
+  try { $c = Get-Content -Raw $f.FullName | ConvertFrom-Json; if ($c.server -and $c.key) { $cfg = $c; break } } catch {}
+}
+if (-not $cfg) { exit 0 }
+$srv = $cfg.server.TrimEnd("/"); $key = $cfg.key; $v = Ver
+function Report($body) { $body.key = $key; try { Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Method Post -ContentType "application/json" -Uri "$srv/api/device/update-result" -Body ($body | ConvertTo-Json) | Out-Null } catch {} }
+try { $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 "$srv/api/device/update?key=$([Uri]::EscapeDataString($key))&v=$v" } catch { exit 0 }
+if (-not $r.newer) { exit 0 }
+$running = @(Get-Process -Name "InfoKlas Kiosk" -ErrorAction SilentlyContinue)
+if ($running.Count -and -not $r.now) { exit 0 }   # кіоск працює — чекаємо, поки вчитель натисне «Оновити» або ПК перезапустять
+$tmp = Join-Path $env:ProgramData "InfoKlas\kiosk-setup.exe"
+try {
+  Log "оновлення $v -> $($r.version)"
+  Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 "$srv$($r.url)" -OutFile $tmp
+  Report @{ started = $true }
+  if ($running.Count) { $running | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 3 }
+  $p = Start-Process -FilePath $tmp -ArgumentList "/S" -Wait -PassThru
+  $nv = Ver
+  if ($nv -eq $r.version) { Log "готово: $nv"; Report @{ ok = $true; version = $nv } }
+  else { Log "не вдалося (код $($p.ExitCode), версія $nv)"; Report @{ ok = $false; version = $nv; error = "інсталятор завершився з кодом $($p.ExitCode)" } }
+} catch { Log "помилка: $($_.Exception.Message)"; Report @{ ok = $false; error = $_.Exception.Message } }
+finally {
+  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  if ($running.Count) { try { Start-ScheduledTask -TaskName "InfoKlas Kiosk Start" } catch {} }   # повернути кіоск учням
+}
+'@
+$UpdScript = Join-Path $ProgData "kiosk-update.ps1"
+[IO.File]::WriteAllText($UpdScript, $upd, (New-Object Text.UTF8Encoding $true))
+try {
+  $act = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$UpdScript`""
+  $t1 = New-ScheduledTaskTrigger -AtStartup; $t1.Delay = "PT1M"
+  $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+  Register-ScheduledTask -TaskName "InfoKlas Kiosk Update" -Action $act -Trigger $t1, $t2 -Settings $set -User "SYSTEM" -RunLevel Highest -Force | Out-Null
+  # перезапуск кіоску після оновлення — у сеансі кожного користувача, що увійшов (скрипт сам вирішує, кому)
+  $act2 = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $launchCmd
+  $pr2 = New-ScheduledTaskPrincipal -GroupId $usersGroup -RunLevel Limited
+  Register-ScheduledTask -TaskName "InfoKlas Kiosk Start" -Action $act2 -Principal $pr2 -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -MultipleInstances Parallel) -Force | Out-Null
+  Write-Host "   кіоск оновлюватиметься з сервера сам (перевірка кожні 5 хв)"
+} catch { Write-Host "   не вдалося створити завдання оновлення: $($_.Exception.Message)" -ForegroundColor Yellow }
 
 # ---------- 4. Налаштування комп'ютера ----------
 Write-Host "== 4. Налаштування комп'ютера" -ForegroundColor Cyan

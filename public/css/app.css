@@ -426,3 +426,7 @@ body.along-on { padding-top: 42px; }
 .prog-ind { background: #f3f0ff; color: #6741d9; border-radius: 8px; padding: 1px 8px; font-size: .9em; white-space: nowrap; }
 .prog-ind.sm { font-size: .8em; padding: 0 5px; }
 .prog-line { margin: 4px 0 12px; }
+
+/* 🔄 Оновлення */
+.upd-new { background: #f1f8ff; border: 1px solid #a5d8ff; border-radius: 12px; padding: 10px 14px; margin: 8px 0 12px; }
+.upd-new p { margin: 4px 0; }

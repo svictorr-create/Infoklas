@@ -186,6 +186,10 @@ fs.mkdirSync(path.join(DATA_DIR, 'kiosk'), { recursive: true });
 for (const [col, type] of [['code', 'TEXT'], ['autologin', 'INTEGER DEFAULT 0'], ['student_pw', 'TEXT'], ['kiosk_for', "TEXT DEFAULT 'student'"], ['student_name', 'TEXT']]) {
   if (!all('PRAGMA table_info(enroll_tokens)').some(c => c.name === col)) db.exec(`ALTER TABLE enroll_tokens ADD COLUMN ${col} ${type}`);
 }
+// Міграція: версія кіоску на ПК і запит на оновлення від вчителя
+for (const [col, type] of [['kiosk_version', 'TEXT'], ['update_wanted', 'INTEGER DEFAULT 0'], ['update_state', 'TEXT'], ['update_at', 'TEXT']]) {
+  if (!all('PRAGMA table_info(devices)').some(c => c.name === col)) db.exec(`ALTER TABLE devices ADD COLUMN ${col} ${type}`);
+}
 // Міграція: ім'я комп'ютера (Windows/Linux) у журналі входів
 if (!all('PRAGMA table_info(login_log)').some(c => c.name === 'host')) db.exec('ALTER TABLE login_log ADD COLUMN host TEXT');
 // Міграція: кількість комп'ютерів зберігається окремо для кожного уроку

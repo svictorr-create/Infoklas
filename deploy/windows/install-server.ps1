@@ -153,6 +153,8 @@ function Install-Server {
     Get-ChildItem $bk -Filter "*-school.db" | Sort-Object Name -Descending | Select-Object -Skip 10 | ForEach-Object { Remove-Item -Force $_.FullName, ($_.FullName + "-wal"), ($_.FullName + "-shm") -ErrorAction SilentlyContinue }
     Write-Host "   Резервна копія бази: $bk\$stamp-school.db"
   }
+  # installed.json (яку версію з GitHub встановлено) запише Update-FromGitHub; встановлення з теки — версія невідома
+  Remove-Item -Force (Join-Path $InstallDir "installed.json") -ErrorAction SilentlyContinue
   foreach ($item in "server", "public", "package.json", "package-lock.json") { Copy-Item -Recurse -Force (Join-Path $Src $item) $InstallDir }
   New-Item -ItemType Directory -Force -Path "$InstallDir\kiosk" | Out-Null
   Copy-Item -Recurse -Force (Join-Path $Src "kiosk\windows") "$InstallDir\kiosk"   # скрипт підготовки учнівських ПК (роздає сервер)
@@ -200,7 +202,11 @@ function Update-FromGitHub {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   $zip = Join-Path $tmp "infoklas.zip"
-  try { Invoke-WebRequest -UseBasicParsing $RepoZip -OutFile $zip }
+  # точна версія (коміт), щоб сервер знав, що встановлено, і показував «Доступна нова версія»
+  $sha = ""; $date = ""
+  try { $c = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "InfoKlas" } "https://api.github.com/repos/svictorr-create/Infoklas/commits/main"; $sha = $c.sha; $date = $c.commit.committer.date } catch {}
+  $url = if ($sha) { "https://codeload.github.com/svictorr-create/Infoklas/zip/$sha" } else { $RepoZip }
+  try { Invoke-WebRequest -UseBasicParsing $url -OutFile $zip }
   catch { Write-Host "Не вдалося завантажити: $($_.Exception.Message)" -ForegroundColor Red; return }
   Expand-Archive -Force $zip $tmp
   $new = Get-ChildItem $tmp -Directory | Select-Object -First 1
@@ -208,6 +214,11 @@ function Update-FromGitHub {
   $script = Join-Path $new.FullName "deploy\windows\install-server.ps1"
   # Встановлюємо новою версією скрипта (вона може містити нові кроки)
   & $script -Source $new.FullName -Port $Port -InstallDir $InstallDir
+  $ok = $false
+  for ($i = 0; $i -lt 10 -and -not $ok; $i++) { try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://localhost:$Port/"; $ok = $true } catch { Start-Sleep 3 } }
+  if ($sha -and $ok) {
+    [IO.File]::WriteAllText((Join-Path $InstallDir "installed.json"), (@{ sha = $sha; date = $date } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 

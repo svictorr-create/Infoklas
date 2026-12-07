@@ -1141,6 +1141,7 @@ async function homeworkPage() {
 // =====================================================================
 async function devicesPage() {
   const [devs, codes, logins, KI, tvs] = await Promise.all([api('/devices'), api('/unlock-codes'), api('/logins'), api('/kiosk-installer'), api('/tvs')]);
+  const kv = KI.installer?.version, outdated = devs.filter(d => kv && (!d.kiosk_version || cmpVer(d.kiosk_version, kv) < 0));
   const isLocal = /^(localhost|127\.)/.test(location.hostname);
   const origins = [...new Set([...(isLocal ? [] : [location.origin]), ...KI.addresses, ...(isLocal ? [location.origin] : [])])];
   const main = shellFn(`
@@ -1151,6 +1152,7 @@ async function devicesPage() {
       <ol class="enroll-steps">
         <li><b>Інсталятор кіоску на сервері:</b>
           ${KI.installer ? `<span class="ok-text">✓ ${esc(KI.installer.name)}</span> <small class="muted">${fmtSize(KI.installer.size)} · ${fmtDate(KI.installer.uploaded_at, true)}</small>` : '<span class="warn-text">ще не завантажено</span>'}
+          ${kv ? `<b>версія ${esc(kv)}</b>` : ''} <span id="kgh"></span>
           <label class="btn sm">⬆ ${KI.installer ? 'Замінити' : 'Завантажити'} <code>InfoKlas Kiosk Setup …exe</code><input type="file" accept=".exe" hidden id="kinst"></label>
           <div class="hint">Файл з GitHub → Actions → «Збірка кіоску» → Artifacts → <i>infoklas-kiosk-windows</i> (розпакуйте ZIP).</div></li>
         <li><b>Адреса сервера для учнівських ПК:</b>
@@ -1190,11 +1192,15 @@ async function devicesPage() {
       <details><summary>Останні коди</summary><table class="tbl compact">${codes.map(c => `<tr><td><code>${c.code}</code></td><td>${c.kind === 'exit' ? 'вихід' : 'розблок.'}</td><td>${c.used_at ? '✓ ' + esc(c.used_by) + ' ' + fmtDate(c.used_at, true) : new Date(c.expires_at) < new Date() ? 'прострочений' : 'діє'}</td></tr>`).join('')}</table></details>
     </section>
     <section class="card"><h3>Зареєстровані ПК</h3>
-      <table class="tbl"><thead><tr><th>ПК</th><th>Ім'я комп'ютера</th><th>Стан</th><th>Зв'язок</th><th></th></tr></thead><tbody>
+      ${kv && outdated.length ? `<div class="upd-new"><p>🆕 Кіоск <b>${esc(kv)}</b> є на сервері, а на ${outdated.length} ПК — старіша версія.</p>
+        <div class="row"><button class="btn primary" id="kupd">⬆ Оновити кіоск до ${esc(kv)} на всіх ПК</button></div>
+        <p class="hint">Кожен ПК оновиться протягом ~5 хв (кіоск закриється на хвилину й запуститься знову). Потрібна служба оновлення на ПК — вона ставиться разом з кіоском, починаючи з цієї версії ІнфоКлас; на ПК, підготовлених раніше, один раз повторіть встановлення (install-kiosk.bat).</p></div>` : ''}
+      <table class="tbl"><thead><tr><th>ПК</th><th>Ім'я комп'ютера</th><th>Стан</th><th>Зв'язок</th><th>Кіоск</th><th></th></tr></thead><tbody>
       ${devs.map(d => `<tr><td><b>ПК ${d.computer_no}</b></td><td><code class="host-big">${esc(d.name || '—')}</code></td><td>${!d.online ? '— не запущено' : d.locked ? '🔒 заблокований' : '🔓 відкритий'}</td>
         <td>${d.online ? '🟢 онлайн' : '⚪ ' + (d.last_seen ? fmtDate(d.last_seen, true) : '—')}</td>
+        <td>${d.kiosk_version ? esc(d.kiosk_version) : '<span class="muted">—</span>'}${d.update_state ? ` <small class="${/помилка/.test(d.update_state) ? 'warn-text' : 'muted'}">⬆ ${esc(d.update_state)}</small>` : kv && d.kiosk_version && cmpVer(d.kiosk_version, kv) < 0 ? ' <small class="warn-text">застаріла</small>' : ''}</td>
         <td class="row-actions"><button class="btn sm" data-cmd="lock" data-id="${d.id}">🔒</button><button class="btn sm" data-cmd="unlock" data-id="${d.id}">🔓</button><button class="btn sm" data-cmd="exit" data-id="${d.id}" title="Закрити кіоск">⏏</button>
-        <button class="btn sm ghost" data-off="${d.id}" title="Код, що працює без інтернету">📴 офлайн-код</button><button class="btn sm ghost" data-deld="${d.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=5 class="muted">Ще немає. Встановіть кіоск-клієнт на ПК (див. README → «Кіоск»).</td></tr>'}
+        <button class="btn sm ghost" data-off="${d.id}" title="Код, що працює без інтернету">📴 офлайн-код</button><button class="btn sm ghost" data-deld="${d.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=6 class="muted">Ще немає. Встановіть кіоск-клієнт на ПК (див. README → «Кіоск»).</td></tr>'}
       </tbody></table></section>
     <section class="card" id="tvs"><h3>📺 Телевізори класу</h3>
       <p class="muted">Смарт-телевізор показує те саме, що й учні: <b>📽 Презентацію</b> (з перегортанням сторінок), відео зі звуком і <b>📺 Мій екран</b>. Між показами — годинник, клас і тема уроку.</p>
@@ -1212,6 +1218,22 @@ async function devicesPage() {
     <section class="card"><h3>Журнал входів учнів</h3>
       <table class="tbl compact"><thead><tr><th>Час</th><th>Учень</th><th>Клас</th><th>Звідки</th><th>Клієнт</th></tr></thead><tbody>
       ${logins.slice(0, 100).map(l => `<tr><td>${fmtDate(l.at, true)}</td><td><a href="#/student/${l.user_id}">${esc(l.name)}</a></td><td>${esc(l.class_name || '')}</td><td>${l.place === 'home' ? '🏠 поза класом' : '🏫 ПК ' + l.computer_no + (l.host ? ' · ' + esc(l.host) : '')}</td><td class="muted">${esc(l.client)} ${esc(l.ip || '')}</td></tr>`).join('')}</tbody></table></section>`, '#/devices');
+  // ---- оновлення кіоску ----
+  api('/system/update').then(u => {
+    const k = u.kiosk?.latest, el = $('#kgh'); if (!el || !k?.exe) return;
+    if (!kv || cmpVer(k.version, kv) > 0) {
+      el.innerHTML = `<button class="btn sm primary" id="kfetch">⬇ Нова версія ${esc(k.version)} з GitHub</button>`;
+      $('#kfetch').onclick = async () => {
+        if (!confirm(`Завантажити на сервер кіоск версії ${k.version}${kv ? ` (зараз ${kv})` : ''}?\nПісля цього можна оновити кіоск на всіх ПК.`)) return;
+        el.innerHTML = '<span class="muted">⏳ Завантаження з GitHub (~80 МБ)…</span>';
+        try { await api('/kiosk-installer/fetch', { body: {} }); toast(`Кіоск ${k.version} завантажено на сервер`); render(); } catch (e) { el.innerHTML = `<span class="warn-text">${esc(e.message)}</span>`; }
+      };
+    } else el.innerHTML = '<small class="ok-text">✓ найновіша</small>';
+  }).catch(() => {});
+  $('#kupd')?.addEventListener('click', async () => {
+    if (!confirm(`Оновити кіоск до версії ${kv} на ${outdated.length} ПК?\n\nНа кожному ПК кіоск закриється приблизно на хвилину й запуститься знову. Краще робити між уроками.`)) return;
+    const r = await api('/devices/update', { body: {} }); toast(`Оновлення до ${r.version} заплановано на ${r.queued} ПК — протягом ~5 хв`, 'ok', 6000); render();
+  });
   // ---- автоматичне встановлення ----
   $('#kinst').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -1304,9 +1326,51 @@ async function devicesPage() {
   onLeave(listen('live', debounce(e => { if (location.hash === '#/devices' && !document.querySelector('.modal-bg')) render(); }, 800)));
 }
 
+const cmpVer = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+// ---------- 🔄 Оновлення: сервер (з GitHub однією кнопкою) ----------
+const shortDate = d => d ? new Date(d).toLocaleDateString('uk-UA') : '';
+async function updateCard(box, fresh) {
+  let u; try { u = await api('/system/update' + (fresh ? '?fresh=1' : '')); } catch (e) { box.innerHTML = `<h3>🔄 Оновлення ІнфоКлас</h3><p class="warn-text">${esc(e.message)}</p>`; return; }
+  const S = u.server, L = S.latest;
+  const cur = `<b>${esc(S.version)}</b>${S.installed ? ` <small class="muted">від ${shortDate(S.installed.date)}</small>` : ''}`;
+  const newer = L && !S.up_to_date;
+  box.innerHTML = `<h3>🔄 Оновлення ІнфоКлас</h3>
+    <p>Встановлена версія сервера: ${cur}</p>
+    ${S.error ? `<p class="warn-text">Не вдалося перевірити оновлення: ${esc(S.error)}</p>` : ''}
+    ${newer ? `<div class="upd-new"><p>🆕 <b>Доступна нова версія ${esc(L.version || '')}</b> <small class="muted">від ${shortDate(L.date)}</small>. Оновити?</p>
+        ${S.changes?.length ? `<details><summary>Що нового (${S.behind} змін)</summary><ul class="small">${S.changes.map(c => `<li>${esc(c.message)} <span class="muted">${shortDate(c.date)}</span></li>`).join('')}</ul></details>` : `<p class="small muted">${esc(L.message)}</p>`}
+        ${S.can_update ? `<div class="row"><button class="btn primary" id="upd-go">⬆ Оновити до версії ${esc(L.version || '')}</button></div>
+          <p class="hint">Займає 2–5 хвилин. Учні, вчитель і кіоски на цей час втратять зв'язок — краще оновлювати між уроками. Дані, пароль і налаштування зберігаються, перед оновленням робиться резервна копія бази.</p>`
+          : '<p class="hint">Цей сервер працює не на Windows — оновіть вручну: <code>git pull && npm ci --omit=dev</code> і перезапустіть службу.</p>'}</div>`
+      : L ? '<p class="ok-text">✓ У вас найновіша версія.</p>' : ''}
+    ${u.status?.state === 'failed' ? `<div class="warn-text">⚠️ Останнє оновлення не вдалося: ${esc(u.status.message || '')}</div>${u.log ? `<details><summary>Журнал оновлення</summary><pre class="cmd small">${esc(u.log)}</pre></details>` : ''}` : ''}
+    <label class="switch"><input type="checkbox" id="upd-auto" ${u.auto_update ? 'checked' : ''}> <b>Автооновлення</b> — оновлювати сервер і кіоски самостійно</label>
+    <p class="hint">${u.auto_update ? 'Сервер оновлюється сам увечері (після 17:00), коли немає уроку; кіоски — коли немає уроку або при наступному ввімкненні ПК.' : 'Вимкнено: коли з\'явиться нова версія, ви отримаєте сповіщення з її номером і питанням, чи оновлювати.'}</p>
+    <div class="row"><button class="btn sm ghost" id="upd-chk">🔍 Перевірити зараз</button><a class="btn sm ghost" href="#/devices">💻 Оновлення кіосків — «Комп'ютери»</a></div>`;
+  $('#upd-chk', box).onclick = () => { box.querySelector('p').textContent = 'Перевірка…'; updateCard(box, true); };
+  $('#upd-auto', box).onchange = async e => { await put('/system/auto-update', { on: e.target.checked }); toast(e.target.checked ? 'Автооновлення увімкнено' : 'Автооновлення вимкнено — питатиму перед оновленням'); updateCard(box); };
+  $('#upd-go', box)?.addEventListener('click', async () => {
+    if (!confirm(`Оновити ІнфоКлас з версії ${S.version} до версії ${L.version || 'нової'}?\n\nНа 2–5 хвилин сервер буде недоступний (учні й кіоски перепідключаться самі).`)) return;
+    await api('/system/update', { body: {} });
+    const m = modal(`<h3>⬆ Оновлення до версії ${esc(L.version || '')}</h3><p id="upd-st">Завантаження нової версії з GitHub…</p><p class="hint">Не закривайте сторінку. Сервер перезапуститься сам.</p>`);
+    const t0 = Date.now(); let wentDown = false;
+    const tick = async () => {
+      let r = null; try { r = await (await fetch('/api/system/ping', { cache: 'no-store' })).json(); } catch { wentDown = true; }
+      const st = $('#upd-st', m.el); if (!st) return;
+      if (!r) st.textContent = 'Встановлення… сервер перезапускається.';
+      else if (r.rev === L.sha) { st.innerHTML = `<b class="ok-text">✓ Оновлено до версії ${esc(L.version || '')}.</b> Сторінка перезавантажиться…`; return setTimeout(() => location.reload(), 2000); }
+      else if (Date.now() - t0 > 12 * 60000) { st.innerHTML = '<span class="warn-text">Оновлення триває надто довго.</span> Перевірте журнал у цьому розділі.'; return; }
+      else if (wentDown) { try { const u2 = await api('/system/update'); if (u2.status?.state === 'failed') { m.close(); updateCard(box); return toast('Оновлення не вдалося — див. журнал', 'err', 8000); } } catch {} }
+      setTimeout(tick, 4000);
+    };
+    setTimeout(tick, 5000);
+  });
+}
+
 async function settingsPage() {
   const s = await api('/settings');
   const main = shellFn(`<h1>⚙️ Налаштування</h1>
+    <section class="card upd-card" id="upd"><h3>🔄 Оновлення ІнфоКлас</h3><p class="muted">Перевірка нової версії…</p></section>
     <section class="card"><h3>Комп'ютерний клас</h3>
       <label>Кількість комп'ютерів (лише підказка — система питає щоразу, коли ви починаєте урок)<input type="number" id="pcs" min="1" max="60" value="${s.computers}"></label>
       <label>Заборонені програми (кіоск закриває їх під час уроку; по одній назві процесу в рядку; Windows — <code>chrome.exe</code>, Linux — <code>chrome</code>, <code>firefox</code>)<textarea id="ba" rows="6" class="mono">${esc(s.blocked_apps.join('\n'))}</textarea></label>
@@ -1343,6 +1407,7 @@ async function settingsPage() {
   $('#svpc').onclick = () => { localStorage.setItem('pcNo', $('#pcno').value); toast('Цей браузер тепер — ПК ' + $('#pcno').value); };
   $('#clpc').onclick = () => { localStorage.removeItem('pcNo'); $('#pcno').value = ''; toast('Номер ПК очищено'); };
   $('#app-srv')?.addEventListener('click', () => InfoKlasApp.changeServer());
+  updateCard($('#upd'));
   $('#app-rl')?.addEventListener('click', () => InfoKlasApp.reload());
   $('#cp').onclick = async () => { await api('/me/password', { body: { old: $('#op').value, password: $('#np').value } }); toast('Пароль змінено'); };
 }

@@ -1,10 +1,14 @@
 # Автоматична збірка інсталяторів кіоску: Windows (.exe) і Linux Mint (.deb)
-# Запуск: вкладка Actions → "Збірка кіоску" → Run workflow. Готові файли — у розділі Artifacts.
+# Запуск: вкладка Actions → "Збірка кіоску" → Run workflow (або сама — після змін у kiosk/ на main).
+# Готові файли — у розділі Artifacts і в GitHub Releases (тег kiosk-vВЕРСІЯ): звідти сервер ІнфоКлас
+# сам завантажує новий кіоск («Комп'ютери» → «⬇ Нова версія з GitHub») і оновлює його на ПК.
 name: Збірка кіоску
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
+    branches: [main]
+    paths: ['kiosk/**', '.github/workflows/build-kiosk.yml']
 jobs:
   build:
     strategy:
@@ -33,3 +37,26 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.files }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Публікація в GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./kiosk/package.json').version")
+          FILES=$(find out -name '*.exe' -o -name '*.deb' | tr '\n' ' ')
+          echo "Кіоск $V: $FILES"
+          if gh release view "kiosk-v$V" >/dev/null 2>&1; then
+            gh release upload "kiosk-v$V" $FILES --clobber
+          else
+            gh release create "kiosk-v$V" $FILES --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
+          fi

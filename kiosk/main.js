@@ -168,7 +168,7 @@ function applyLayout(l) {
 
 // ---------- Зв'язок з сервером ----------
 function connect() {
-  socket = io(cfg.server, { auth: { deviceKey: cfg.key, hostname: HOSTNAME }, transports: ['websocket', 'polling'], reconnection: true });
+  socket = io(cfg.server, { auth: { deviceKey: cfg.key, hostname: HOSTNAME, version: app.getVersion() }, transports: ['websocket', 'polling'], reconnection: true });
   socket.on('connect', async () => {
     socket.emit('device:locked', locked);
     try {

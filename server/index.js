@@ -60,6 +60,7 @@ function auth(req, res, next) {
 }
 const teacher = (req, res, next) => (req.user.role === 'teacher' ? next() : res.status(403).json({ error: 'Лише для вчителя' }));
 const h = fn => (req, res) => { try { const r = fn(req, res); if (r !== undefined) res.json(r); } catch (e) { if (!e.status) console.error(e); res.status(e.status || 400).json({ error: e.message }); } };
+const ha = fn => async (req, res) => { try { const r = await fn(req, res); if (r !== undefined) res.json(r); } catch (e) { if (!e.status) console.error(e); res.status(e.status || 400).json({ error: e.message }); } };
 const bad = msg => { throw new Error(msg); };
 
 app.post('/api/login', h((req, res) => {
@@ -1359,7 +1360,7 @@ app.put('/api/settings', auth, teacher, h(req => {
   return { ok: true };
 }));
 
-app.get('/api/devices', auth, teacher, h(() => all('SELECT id, computer_no, name, locked, last_seen, hotp_counter FROM devices ORDER BY computer_no').map(d => ({ ...d, online: deviceSockets.has(d.id) }))));
+app.get('/api/devices', auth, teacher, h(() => all('SELECT id, computer_no, name, locked, last_seen, hotp_counter, kiosk_version, update_wanted, update_state FROM devices ORDER BY computer_no').map(d => ({ ...d, online: deviceSockets.has(d.id) }))));
 app.delete('/api/devices/:id', auth, teacher, h(req => { run('DELETE FROM devices WHERE id=?', req.params.id); return { ok: true }; }));
 app.post('/api/devices/command', auth, teacher, h(req => {
   const { cmd, ids } = req.body; // cmd: lock | unlock | exit
@@ -1428,7 +1429,7 @@ app.post('/api/kiosk-installer', auth, teacher, upload.single('file'), h(req => 
   const old = setting('kiosk_installer'); if (old) { try { fs.unlinkSync(path.join(KIOSK_DIR, old.file)); } catch {} }
   const file = 'kiosk-setup.exe';
   fs.renameSync(f.path, path.join(KIOSK_DIR, file));
-  const info = { file, name, size: f.size, uploaded_at: new Date().toISOString() };
+  const info = { file, name, size: f.size, uploaded_at: new Date().toISOString(), version: verFromName(name) };
   setSetting('kiosk_installer', info);
   return info;
 }));
@@ -1493,7 +1494,7 @@ app.get('/kiosk/install.ps1', (req, res) => {
   res.type('text/plain; charset=utf-8').send('﻿' + tpl.replace(/\r?\n/g, '\r\n')); // BOM — щоб Windows PowerShell 5.1 правильно читав кирилицю
 });
 app.get('/kiosk/setup.exe', (req, res) => {
-  if (!validEnrollToken(req.query.t)) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
+  if (!validEnrollToken(req.query.t) && !deviceByKey(String(req.query.key || ''))) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
   const k = kioskInstaller(); if (!k) return res.status(404).type('text').send('Інсталятор кіоску ще не завантажено на сервер');
   res.download(path.join(KIOSK_DIR, k.file), k.name);
 });
@@ -1502,6 +1503,189 @@ app.get('/kiosk/setup-student.ps1', (req, res) => {
   if (!SETUP_STUDENT) return res.status(404).type('text').send('Немає kiosk/windows/setup-student.ps1 на сервері');
   res.type('text/plain; charset=utf-8').sendFile(SETUP_STUDENT);
 });
+// ======================================================================
+// 🔄 Оновлення: сервер — з GitHub однією кнопкою; кіоски — з сервера (служба оновлення на кожному ПК)
+// ======================================================================
+const REPO = process.env.INFOKLAS_REPO || 'svictorr-create/Infoklas';
+const GH_API = process.env.INFOKLAS_GH_API || 'https://api.github.com', GH_RAW = process.env.INFOKLAS_GH_RAW || 'https://raw.githubusercontent.com';   // підміна — лише для тестів
+const APP_DIR = path.join(__dirname, '..');
+const UPD_DIR = path.join(DATA_DIR, 'update');
+const verFromName = n => (String(n || '').match(/(\d+\.\d+\.\d+)/) || [])[1] || null;
+const cmpVer = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; };
+const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch { return null; } };
+const installedRev = () => readJson(path.join(APP_DIR, 'installed.json'));   // { sha, date } — записує інсталятор
+const APP_VERSION = () => readJson(path.join(APP_DIR, 'package.json'))?.version || '0.0.0';
+// Номер версії на GitHub (package.json гілки main)
+async function remoteVersion(sha) {
+  const k = 'ver:' + sha; const c = ghCache.get(k); if (c) return c.v;
+  const r = await fetch(`${GH_RAW}/${REPO}/${sha}/package.json`, { headers: { 'User-Agent': 'InfoKlas-server' }, signal: AbortSignal.timeout(15000) });
+  const v = r.ok ? (await r.json()).version : null; ghCache.set(k, { t: Date.now(), v }); return v;
+}
+const ghCache = new Map();
+async function gh(p, ttl = 10 * 60000) {
+  const c = ghCache.get(p); if (c && Date.now() - c.t < ttl) return c.v;
+  const r = await fetch(`${GH_API}/repos/${REPO}${p}`, { headers: { 'User-Agent': 'InfoKlas-server', Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(r.status === 403 ? 'GitHub тимчасово обмежив запити — спробуйте за годину' : 'GitHub відповів ' + r.status);
+  const v = await r.json(); ghCache.set(p, { t: Date.now(), v }); return v;
+}
+// Останній кіоск з GitHub Releases (тег kiosk-vX.Y.Z; збирає GitHub Actions «Збірка кіоску»)
+async function latestKiosk() {
+  const rel = (await gh('/releases?per_page=20')).find(r => /^kiosk-v\d/.test(r.tag_name) && !r.draft);
+  if (!rel) return null;
+  const exe = rel.assets.find(a => /\.exe$/i.test(a.name));
+  return { version: rel.tag_name.replace(/^kiosk-v/, ''), exe: exe && { name: exe.name, url: exe.browser_download_url, size: exe.size }, date: rel.published_at };
+}
+const updStatus = () => readJson(path.join(UPD_DIR, 'status.json'));
+const logTail = () => { try { return fs.readFileSync(path.join(UPD_DIR, 'update.log'), 'utf8').replace(/\r/g, '').split('\n').slice(-40).join('\n'); } catch { return ''; } };
+
+app.get('/api/system/update', auth, teacher, ha(async req => {
+  const cur = installedRev();
+  const out = { auto_update: !!setting('auto_update', false), server: { version: APP_VERSION(), installed: cur, can_update: process.platform === 'win32', platform: process.platform }, kiosk: { on_server: kioskInstaller() }, status: updStatus(), log: '' };
+  if (out.status?.state === 'running' && Date.now() - new Date(out.status.at) > 20 * 60000) out.status.state = 'failed';
+  if (out.status && out.status.state !== 'running') out.log = logTail();
+  try {
+    const head = await gh('/commits/main', req.query.fresh ? 0 : 10 * 60000);
+    out.server.latest = { sha: head.sha, date: head.commit.committer.date, message: head.commit.message.split('\n')[0], version: await remoteVersion(head.sha).catch(() => null) };
+    out.server.up_to_date = cur ? cur.sha === head.sha : cmpVer(APP_VERSION(), out.server.latest.version) >= 0;
+    if (cur?.sha && cur.sha !== head.sha) {
+      const cmp = await gh(`/compare/${cur.sha}...${head.sha}`);
+      out.server.behind = cmp.ahead_by;
+      out.server.changes = cmp.commits.map(c => ({ date: c.commit.committer.date, message: c.commit.message.split('\n')[0] })).reverse().slice(0, 30);
+    }
+  } catch (e) { out.server.error = e.message; }
+  try { out.kiosk.latest = await latestKiosk(); } catch (e) { out.kiosk.error = e.message; }
+  return out;
+}));
+
+// Оновлення сервера (Windows): окреме завдання Планувальника від імені SYSTEM — воно переживе зупинку служби.
+// Скрипт бере найновіший install-server.ps1 з GitHub і перевстановлює сервер (дані, порт і пароль зберігаються).
+app.post('/api/system/update', auth, teacher, h(() => startServerUpdate()));
+app.put('/api/system/auto-update', auth, teacher, h(req => { setSetting('auto_update', !!req.body.on); return { on: !!req.body.on }; }));
+function startServerUpdate() {
+  if (process.platform !== 'win32') bad('Кнопка оновлення працює на сервері з Windows. На Linux: git pull && npm ci --omit=dev, потім перезапустіть службу.');
+  const st = updStatus();
+  if (st?.state === 'running' && Date.now() - new Date(st.at) < 20 * 60000) bad('Оновлення вже триває');
+  fs.mkdirSync(UPD_DIR, { recursive: true });
+  const q = s => String(s).replace(/'/g, "''");
+  const statusFile = path.join(UPD_DIR, 'status.json'), logFile = path.join(UPD_DIR, 'update.log');
+  const runner = ['$ErrorActionPreference = "Continue"', '$ProgressPreference = "SilentlyContinue"',
+    '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
+    `function St($s, $m) { [IO.File]::WriteAllText('${q(statusFile)}', (@{ state = $s; message = $m; at = (Get-Date).ToUniversalTime().ToString("o"); from = '${q(installedRev()?.sha || '')}' } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) }`,
+    'St "running" "Завантаження з GitHub"',
+    '# node і nssm — з налаштувань служби (у SYSTEM інший PATH)',
+    '$svc = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\InfoKlas"',
+    'try { $nssm = ((Get-ItemProperty $svc).ImagePath -replace \'^"([^"]+)".*$\', \'$1\' -replace \'^(\\S+).*$\', \'$1\'); $env:Path = (Split-Path $nssm) + ";" + $env:Path } catch {}',
+    'try { $node = (Get-ItemProperty "$svc\\Parameters").Application; $env:Path = (Split-Path $node) + ";" + $env:Path } catch {}',
+    '$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path',
+    'try {',
+    '  $f = Join-Path $env:TEMP "infoklas-server.ps1"',
+    `  Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/${REPO}/main/deploy/windows/install-server.ps1" -OutFile $f`,
+    `  & $f -InstallDir '${q(APP_DIR)}' -Port ${+PORT}`,
+    `  if (Test-Path '${q(path.join(APP_DIR, 'installed.json'))}') { St "done" "Готово" } else { St "failed" "Інсталятор не завершив оновлення — див. журнал" }`,
+    '} catch { Write-Host $_; St "failed" $_.Exception.Message }',
+    '# служба має працювати за будь-якого результату',
+    'try { & nssm start InfoKlas 2>$null | Out-Null } catch { Start-Service InfoKlas -ErrorAction SilentlyContinue }',
+  ].join('\r\n');
+  const runFile = path.join(UPD_DIR, 'run-update.ps1');
+  fs.writeFileSync(runFile, '﻿' + runner);
+  fs.writeFileSync(statusFile, JSON.stringify({ state: 'running', message: 'Запуск', at: new Date().toISOString(), from: installedRev()?.sha || '' }));
+  const reg = [
+    `$a = New-ScheduledTaskAction -Execute "cmd.exe" -Argument '/c powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${q(runFile)}" > "${q(logFile)}" 2>&1'`,
+    `Register-ScheduledTask -TaskName "InfoKlas Update" -Action $a -User "SYSTEM" -RunLevel Highest -Force | Out-Null`,
+    `Start-ScheduledTask -TaskName "InfoKlas Update"`].join('; ');
+  const r = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(reg, 'utf16le').toString('base64')], { timeout: 60000, encoding: 'utf8' });
+  if (r.status !== 0) { fs.writeFileSync(statusFile, JSON.stringify({ state: 'failed', message: (r.stderr || r.error?.message || 'помилка').slice(0, 500), at: new Date().toISOString() })); bad('Не вдалося запустити оновлення: ' + (r.stderr || r.error?.message || '').slice(0, 300)); }
+  return { started: true };
+}
+app.get('/api/system/ping', (req, res) => res.json({ ok: true, rev: installedRev()?.sha || null, started: SERVER_STARTED }));
+const SERVER_STARTED = new Date().toISOString();
+
+// Інсталятор кіоску — одразу з GitHub (без ручного завантаження .exe)
+app.post('/api/kiosk-installer/fetch', auth, teacher, ha(() => fetchKiosk()));
+async function fetchKiosk() {
+  const k = await latestKiosk(); if (!k?.exe) bad('На GitHub ще немає збірки кіоску (Actions → «Збірка кіоску» → Run workflow)');
+  const r = await fetch(k.exe.url, { headers: { 'User-Agent': 'InfoKlas-server' }, signal: AbortSignal.timeout(10 * 60000) });
+  if (!r.ok) bad('GitHub відповів ' + r.status);
+  const tmp = path.join(KIOSK_DIR, 'download.tmp');
+  fs.writeFileSync(tmp, Buffer.from(await r.arrayBuffer()));
+  const old = setting('kiosk_installer'); if (old) { try { fs.unlinkSync(path.join(KIOSK_DIR, old.file)); } catch {} }
+  fs.renameSync(tmp, path.join(KIOSK_DIR, 'kiosk-setup.exe'));
+  const info = { file: 'kiosk-setup.exe', name: k.exe.name, size: fs.statSync(path.join(KIOSK_DIR, 'kiosk-setup.exe')).size, uploaded_at: new Date().toISOString(), version: k.version };
+  setSetting('kiosk_installer', info);
+  return info;
+}
+// Вчитель: «Оновити кіоск» на всіх (або вибраних) ПК — служба оновлення на ПК побачить запит протягом ~5 хв
+app.post('/api/devices/update', auth, teacher, h(req => {
+  const k = kioskInstaller(); if (!k?.version) bad('Спершу завантажте на сервер інсталятор кіоску (з GitHub або файлом з версією в назві)');
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number) : all('SELECT id FROM devices').map(d => d.id);
+  let n = 0;
+  for (const id of ids) {
+    const d = get('SELECT kiosk_version FROM devices WHERE id=?', id); if (!d) continue;
+    if (d.kiosk_version && cmpVer(d.kiosk_version, k.version) >= 0) continue;
+    run("UPDATE devices SET update_wanted=1, update_state='очікує', update_at=CURRENT_TIMESTAMP WHERE id=?", id); n++;
+  }
+  io.to('teacher').emit('devices:changed');
+  return { queued: n, version: k.version };
+}));
+// Перевірка оновлень щогодини: без автооновлення — повідомлення вчителю з номером версії й питанням;
+// з автооновленням — сервер і кіоски оновлюються самі, коли немає уроку
+async function checkUpdates() {
+  const auto = !!setting('auto_update', false);
+  const noLesson = !get("SELECT 1 FROM sessions WHERE status='active'");
+  try {
+    const head = await gh('/commits/main', 0), cur = installedRev();
+    const newVer = await remoteVersion(head.sha).catch(() => null);
+    const newer = cur ? cur.sha !== head.sha : cmpVer(newVer, APP_VERSION()) > 0;
+    if (newer) {
+      if (auto && noLesson && process.platform === 'win32' && new Date().getHours() >= 17) { try { startServerUpdate(); console.log('Автооновлення сервера до', newVer); } catch (e) { console.error('Автооновлення:', e.message); } }
+      else if (setting('update_notified') !== head.sha) {
+        setSetting('update_notified', head.sha);
+        const label = newVer && newVer !== APP_VERSION() ? newVer : `${newVer || ''} від ${new Date(head.commit.committer.date).toLocaleDateString('uk-UA')}`;
+        notifyTeachers(`🔄 Доступна нова версія ІнфоКлас ${label} (зараз ${APP_VERSION()}). Оновити? → ⚙️ Налаштування`, '#/settings');
+      }
+    }
+  } catch (e) { console.error('Перевірка оновлень сервера:', e.message); }
+  try {
+    const k = await latestKiosk(), have = kioskInstaller();
+    const devVer = all('SELECT kiosk_version v FROM devices WHERE kiosk_version IS NOT NULL').map(d => d.v).sort(cmpVer)[0];
+    if (k?.exe && cmpVer(k.version, have?.version || devVer || '0') > 0) {
+      if (auto) {
+        if (noLesson) {
+          await fetchKiosk();
+          for (const d of all('SELECT id, kiosk_version FROM devices')) if (!d.kiosk_version || cmpVer(d.kiosk_version, k.version) < 0) run("UPDATE devices SET update_wanted=2, update_state='автооновлення' WHERE id=?", d.id);
+          io.to('teacher').emit('devices:changed');
+        }
+      } else if (setting('kiosk_update_notified') !== k.version) {
+        setSetting('kiosk_update_notified', k.version);
+        notifyTeachers(`🔄 Доступна нова версія кіоску ${k.version} (на сервері: ${have?.version || '—'}). Оновити кіоски на ПК?`, '#/devices');
+      }
+    }
+  } catch (e) { console.error('Перевірка оновлень кіоску:', e.message); }
+}
+setTimeout(checkUpdates, 60000).unref(); setInterval(checkUpdates, 3600000).unref();
+
+// Служба оновлення на учнівському ПК (Windows, від імені SYSTEM): звіт про версію + чи потрібно оновитись
+app.get('/api/device/update', h(req => {
+  const d = deviceByKey(String(req.query.key || '')); if (!d) { const e = new Error('Пристрій не зареєстровано'); e.status = 403; throw e; }
+  const v = String(req.query.v || '').slice(0, 20) || null;
+  if (v && v !== d.kiosk_version) { run('UPDATE devices SET kiosk_version=? WHERE id=?', v, d.id); io.to('teacher').emit('devices:changed'); }
+  const k = kioskInstaller();
+  const newer = !!(k?.version && v && cmpVer(k.version, v) > 0);
+  if (!newer && d.update_wanted) run("UPDATE devices SET update_wanted=0, update_state=NULL WHERE id=?", d.id);
+  return { version: k?.version || null, newer, now: newer && (d.update_wanted === 1 || (d.update_wanted === 2 && !get("SELECT 1 FROM sessions WHERE status='active'"))), url: newer ? '/kiosk/setup.exe?key=' + encodeURIComponent(d.key) : null };
+}));
+app.post('/api/device/update-result', h(req => {
+  const d = deviceByKey(String(req.body.key || '')); if (!d) bad('Пристрій не зареєстровано');
+  const ok = !!req.body.ok, v = String(req.body.version || '').slice(0, 20);
+  if (ok) run("UPDATE devices SET update_wanted=0, update_state=NULL, kiosk_version=COALESCE(NULLIF(?,''), kiosk_version) WHERE id=?", v, d.id);
+  else run("UPDATE devices SET update_state=? WHERE id=?", 'помилка: ' + String(req.body.error || '').slice(0, 200), d.id);
+  if (req.body.started) { expectedExit.add(d.id); run("UPDATE devices SET update_state='оновлюється…' WHERE id=?", d.id); }
+  else notifyTeachers(ok ? `⬆ ПК ${d.computer_no}: кіоск оновлено до ${v}` : `⚠️ ПК ${d.computer_no}: кіоск не оновився — ${String(req.body.error || '').slice(0, 120)}`);
+  io.to('teacher').emit('devices:changed');
+  return { ok: true };
+}));
+
 app.post('/api/device/unlock', h(req => {
   const d = deviceByKey(req.body.key); if (!d) bad('Пристрій не зареєстровано');
   const code = String(req.body.code || '').trim();
@@ -1663,14 +1847,15 @@ io.on('connection', socket => {
     socket.join('devices'); socket.join('device:' + d.id);
     // ім'я ПК оновлюється при кожному підключенні (якщо комп'ютер перейменували)
     const host = String(socket.handshake.auth?.hostname || '').slice(0, 64);
-    run('UPDATE devices SET last_seen=CURRENT_TIMESTAMP, name=COALESCE(NULLIF(?, \'\'), name) WHERE id=?', host, d.id);
+    const kver = String(socket.handshake.auth?.version || '').slice(0, 20);
+    run('UPDATE devices SET last_seen=CURRENT_TIMESTAMP, name=COALESCE(NULLIF(?, \'\'), name), kiosk_version=COALESCE(NULLIF(?, \'\'), kiosk_version) WHERE id=?', host, kver, d.id);
     io.to('teacher').emit('devices:changed');
     socket.on('disconnect', () => {
       if (deviceSockets.get(d.id) === socket.id) deviceSockets.delete(d.id);
       io.to('teacher').emit('devices:changed');
       // Учень закрив кіоск / вимкнув чи перезавантажив ПК посеред уроку? (15 с — на випадок короткого збою мережі)
       setTimeout(() => {
-        if (deviceSockets.has(d.id) || expectedExit.has(d.id)) return;
+        if (deviceSockets.has(d.id) || expectedExit.has(d.id) || get("SELECT 1 FROM devices WHERE id=? AND update_state='оновлюється…'", d.id)) return;
         if (get("SELECT 1 FROM sessions WHERE status='active'")) notifyTeachers(`⚠️ ПК ${d.computer_no}: кіоск зник під час уроку (закрито, перезавантаження або немає мережі)`);
       }, 15000);
     });

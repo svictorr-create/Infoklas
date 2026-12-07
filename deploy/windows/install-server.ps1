@@ -5,7 +5,7 @@
     2 — оновити до останньої версії з GitHub (дані зберігаються)
     3 — показати пароль вчителя
     4 — змінити пароль вчителя
-    5 — видалити сервер (з даними або без)
+    5 — повністю видалити ІнфоКлас (крім теки інсталятора); дані — архівом, залишити або видалити
     6 — зберегти архів даних (резервна копія / перенесення на інший ПК)
     7 — відновити дані з архіву (перенесення сервера з іншого ПК)
 
@@ -15,7 +15,7 @@
     .\deploy\windows\install-server.ps1 -Uninstall          # видалити (дані залишаться)
     .\deploy\windows\install-server.ps1 -Backup             # архів даних у «Документи»
     .\deploy\windows\install-server.ps1 -Restore D:\InfoKlas-arhiv-20261204-1700.zip
-    .\deploy\windows\install-server.ps1 -Uninstall -PurgeData  # видалити разом з даними (архів бази — у Документах)
+    .\deploy\windows\install-server.ps1 -Uninstall -PurgeData  # видалити все, дані — архівом у «Документи»
 
   Встановлення:
    1. встановлює Node.js LTS і NSSM (через winget), якщо їх немає;
@@ -47,6 +47,9 @@ $RepoZip = "https://codeload.github.com/svictorr-create/Infoklas/zip/refs/heads/
 # Скрипт запущено окремо (скачано одним рядком, без ZIP) — встановлюємо з GitHub
 $HasSrc = Test-Path (Join-Path $Src "server\index.js")
 
+$MarkKey = "HKLM:\SOFTWARE\InfoKlas"
+function Set-Mark([string]$name, [string]$value = "1") { if (-not (Test-Path $MarkKey)) { New-Item -Path $MarkKey -Force | Out-Null }; Set-ItemProperty -Path $MarkKey -Name $name -Value $value }
+function Get-Mark([string]$name) { try { return (Get-ItemProperty -Path $MarkKey -Name $name -ErrorAction Stop).$name } catch { return $null } }
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
 function Get-Ver {
   try { return (Get-Content (Join-Path $InstallDir "package.json") -Raw | ConvertFrom-Json).version } catch { return "" }
@@ -125,15 +128,18 @@ function Install-Server {
   Write-Host "== 1. Node.js і NSSM" -ForegroundColor Cyan
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -eq 0) { Set-Mark "NodeInstalledByInfoKlas" }
     Refresh-Path
   }
   $nodeVer = [version]((node -v).TrimStart('v'))
   if ($nodeVer -lt [version]"22.5.0") { Write-Host "Потрібен Node.js 22.5+ (зараз $nodeVer). Оновіть: winget upgrade OpenJS.NodeJS.LTS" -ForegroundColor Red; exit 1 }
   if (-not (Get-Command nssm -ErrorAction SilentlyContinue)) {
     winget install --id NSSM.NSSM -e --accept-source-agreements --accept-package-agreements
+    if ($LASTEXITCODE -eq 0) { Set-Mark "NssmInstalledByInfoKlas" }
     Refresh-Path
   }
 
+  Set-Mark "InstallDir" $InstallDir
   Write-Host "== 2. Копіювання в $InstallDir" -ForegroundColor Cyan
   if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { nssm stop InfoKlas | Out-Null; Start-Sleep 2 }
   New-Item -ItemType Directory -Force -Path $InstallDir, "$InstallDir\data", "$InstallDir\logs" | Out-Null
@@ -206,31 +212,64 @@ function Update-FromGitHub {
 }
 
 # ---------- Видалення ----------
-# Зупиняє й видаляє службу, правило брандмауера і файли програми.
-# Дані (база, файли учнів, пароль вчителя) за замовчуванням залишаються в $InstallDir\data —
-# їх підхопить наступне встановлення. Якщо видаляти й дані — спершу робиться ZIP-архів у «Документах».
-function Uninstall-Server([bool]$purge, [bool]$ask) {
-  if (-not (Installed) -and -not (Get-Service InfoKlas -ErrorAction SilentlyContinue) -and -not (Test-Path $InstallDir)) {
-    Write-Host "Сервер ІнфоКлас на цьому ПК не встановлено." -ForegroundColor Yellow; return
-  }
+# Повністю прибирає ІнфоКлас з цього ПК: службу, правило брандмауера, файли програми ($InstallDir),
+# тимчасові файли, записи в реєстрі; за бажанням — Node.js і NSSM (якщо їх встановлював ІнфоКлас).
+# Тека, з якої запущено інсталятор (розпакований ZIP), НЕ видаляється — з неї можна встановити знову.
+# Дані: архів у «Документи» / залишити теку data / видалити без збереження — на вибір.
+#   $mode: archive | keep | purge
+function Uninstall-Server([string]$mode, [bool]$ask) {
+  $hasSomething = (Installed) -or (Get-Service InfoKlas -ErrorAction SilentlyContinue) -or (Test-Path $InstallDir) -or (Test-Path $MarkKey)
+  if (-not $hasSomething) { Write-Host "ІнфоКлас на цьому ПК не встановлено." -ForegroundColor Yellow; return }
+  $data = Join-Path $InstallDir "data"
+  $hasData = Test-Path (Join-Path $data "school.db")
+  $removeTools = $false
   if ($ask) {
     Write-Host ""
-    Write-Host "  Видалення сервера ІнфоКлас з $InstallDir" -ForegroundColor Yellow
+    Write-Host "  ═══ Повне видалення ІнфоКлас з цього ПК ═══" -ForegroundColor Yellow
+    Write-Host "  Буде видалено: службу InfoKlas, правило брандмауера, програму в $InstallDir, тимчасові файли."
+    Write-Host "  Тека інсталятора ($Src) залишиться — з неї можна встановити знову."
     Write-Host "  Учні та вчитель не зможуть підключитися, доки сервер не встановлять знову."
     Write-Host ""
-    Write-Host "  1 — Видалити програму, ДАНІ ЗАЛИШИТИ (класи, учні, журнал, роботи — у $InstallDir\data)"
-    Write-Host "  2 — Видалити все разом з даними (перед цим — архів бази в «Документах»)"
-    Write-Host "  0 — Скасувати"
-    $m = Read-Host "  Ваш вибір"
-    if ($m -eq "1") { $purge = $false }
-    elseif ($m -eq "2") {
-      $purge = $true
-      Write-Host "  УВАГА: будуть видалені всі класи, учні, оцінки, журнал і роботи учнів." -ForegroundColor Red
-      if ((Read-Host "  Щоб підтвердити, введіть слово ВИДАЛИТИ") -cne "ВИДАЛИТИ") { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+    if ($hasData) {
+      Write-Host "  Зберегти дані (класи, учні, журнал, оцінки, уроки, роботи учнів, пароль вчителя)?" -ForegroundColor Cyan
+      Write-Host "  1 — Так, архівом у «Документи» (рекомендовано; відновлення — пункт 7 на будь-якому ПК)"
+      Write-Host "  2 — Так, залишити теку $data (повторне встановлення сюди підхопить усе саме)"
+      Write-Host "  3 — Ні, видалити все без збереження"
+      Write-Host "  0 — Скасувати"
+      switch (Read-Host "  Ваш вибір") {
+        "1" { $mode = "archive" }
+        "2" { $mode = "keep" }
+        "3" {
+          $mode = "purge"
+          Write-Host "  УВАГА: усі класи, учні, оцінки, журнал і роботи учнів буде втрачено НАЗАВЖДИ." -ForegroundColor Red
+          if ((Read-Host "  Щоб підтвердити, введіть слово ВИДАЛИТИ") -cne "ВИДАЛИТИ") { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+        }
+        default { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+      }
+    } else {
+      if ((Read-Host "  Даних на цьому ПК немає. Видалити ІнфоКлас? (так/ні)") -notin @("так", "Так", "ТАК", "т", "y", "yes")) { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+      $mode = "purge"
     }
-    else { Write-Host "  Скасовано." -ForegroundColor Yellow; return }
+    $ourNode = Get-Mark "NodeInstalledByInfoKlas"; $ourNssm = Get-Mark "NssmInstalledByInfoKlas"
+    if ($ourNode -or $ourNssm) {
+      $what = (@($(if ($ourNode) { "Node.js" }), $(if ($ourNssm) { "NSSM" })) | Where-Object { $_ }) -join " і "
+      $removeTools = (Read-Host "  Видалити також $what (встановлено разом з ІнфоКлас)? (так/ні)") -in @("так", "Так", "ТАК", "т", "y", "yes")
+    }
   }
   Set-Location $env:TEMP   # щоб поточна тека не заважала видаленню
+
+  # 0. Дані — архів до будь-яких змін
+  if ($hasData -and $mode -eq "archive") {
+    Write-Host "== 0. Архів даних" -ForegroundColor Cyan
+    Stop-InfoKlas | Out-Null   # база має бути закрита; назад службу не запускаємо — її зараз буде видалено
+    $zip = Join-Path (Docs-Dir) ("InfoKlas-arhiv-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".zip")
+    try { $n = Zip-Folder $data $zip @("backup"); Write-Host "   $zip  ($n файлів)" -ForegroundColor Green }
+    catch { $zip = $null; Write-Host "   $($_.Exception.Message)" -ForegroundColor Red }
+    if (-not $zip -or -not (Test-Path $zip)) {
+      Write-Host "   Архів не створено — дані залишаю в $data, щоб нічого не втратити." -ForegroundColor Yellow
+      $mode = "keep"
+    }
+  }
 
   Write-Host "== 1. Служба Windows InfoKlas" -ForegroundColor Cyan
   if (Get-Service InfoKlas -ErrorAction SilentlyContinue) {
@@ -249,42 +288,41 @@ function Uninstall-Server([bool]$purge, [bool]$ask) {
   Get-NetFirewallRule -DisplayName "InfoKlas" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   Write-Host "   видалено"
 
-  Write-Host "== 3. Файли" -ForegroundColor Cyan
+  Write-Host "== 3. Файли програми" -ForegroundColor Cyan
+  # тека інсталятора не видаляється, навіть якщо її розпакували всередину $InstallDir
+  $protect = @($Src, $PSScriptRoot) | Where-Object { $_ } | ForEach-Object { (Resolve-Path $_ -ErrorAction SilentlyContinue).Path } | Where-Object { $_ }
+  $isProtected = { param($p) foreach ($x in $protect) { if ($x -eq $p -or $x.StartsWith($p.TrimEnd('\') + '\')) { return $true } }; return $false }
   if (Test-Path $InstallDir) {
-    $data = Join-Path $InstallDir "data"
-    if ($purge) {
-      if (Test-Path (Join-Path $data "school.db")) {
-        $docs = [Environment]::GetFolderPath("MyDocuments")
-        if (-not $docs -or -not (Test-Path $docs)) { $docs = $env:PUBLIC }
-        $zip = Join-Path $docs ("InfoKlas-arhiv-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".zip")
-        try {
-          $null = Zip-Folder $data $zip @()
-          Write-Host "   Архів даних (про всяк випадок): $zip" -ForegroundColor Green
-        } catch {
-          Write-Host "   Не вдалося створити архів даних: $($_.Exception.Message)" -ForegroundColor Red
-          if ((Read-Host "   Усе одно видалити дані без архіву? (так/ні)") -ne "так") { $purge = $false }
-        }
-      }
+    $items = Get-ChildItem -Force -LiteralPath $InstallDir | Where-Object { $mode -eq "purge" -or $mode -eq "archive" -or $_.Name -ne "data" }
+    foreach ($it in $items) {
+      if (& $isProtected $it.FullName) { Write-Host "   залишено (тека інсталятора): $($it.FullName)" -ForegroundColor Yellow; continue }
+      Remove-Item -Recurse -Force -LiteralPath $it.FullName -ErrorAction SilentlyContinue
     }
-    if ($purge) {
-      Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
-    } else {
-      Get-ChildItem -Force $InstallDir | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    $left = @(Get-ChildItem -Force -Recurse $InstallDir -ErrorAction SilentlyContinue | Where-Object { $purge -or $_.FullName -notlike "$data*" })
+    if (-not (Get-ChildItem -Force -LiteralPath $InstallDir -ErrorAction SilentlyContinue) -and -not (& $isProtected (Resolve-Path $InstallDir).Path)) { Remove-Item -Force -LiteralPath $InstallDir -ErrorAction SilentlyContinue }
+    $left = @(Get-ChildItem -Force -Recurse -LiteralPath $InstallDir -ErrorAction SilentlyContinue | Where-Object { -not ($mode -eq "keep" -and $_.FullName -like "$data*") -and -not (& $isProtected $_.FullName) })
     if ($left.Count) { Write-Host "   Деякі файли зайняті й не видалились — перезавантажте ПК і видаліть теку $InstallDir вручну." -ForegroundColor Yellow }
-    elseif ($purge) { Write-Host "   теку $InstallDir видалено повністю" }
-    else { Write-Host "   програму видалено; дані залишились у $data" }
+    elseif ($mode -eq "keep") { Write-Host "   програму видалено; дані залишились у $data" }
+    else { Write-Host "   $InstallDir видалено" }
+  } else { Write-Host "   теки $InstallDir немає" }
+
+  Write-Host "== 4. Тимчасові файли й записи в реєстрі" -ForegroundColor Cyan
+  Get-ChildItem -Force -LiteralPath $env:TEMP -Filter "infoklas*" -ErrorAction SilentlyContinue | Where-Object { -not (& $isProtected $_.FullName) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  Write-Host "   очищено"
+
+  if ($removeTools) {
+    Write-Host "== 5. Node.js і NSSM" -ForegroundColor Cyan
+    if ($ourNssm) { winget uninstall --id NSSM.NSSM -e --silent --accept-source-agreements 2>$null | Out-Null; Write-Host "   NSSM видалено" }
+    if ($ourNode) { winget uninstall --id OpenJS.NodeJS.LTS -e --silent --accept-source-agreements 2>$null | Out-Null; Write-Host "   Node.js видалено" }
   }
+  if (Test-Path $MarkKey) { Remove-Item -Recurse -Force $MarkKey -ErrorAction SilentlyContinue }
 
   Write-Host ""
-  Write-Host "Сервер ІнфоКлас видалено." -ForegroundColor Green
-  if (-not $purge -and (Test-Path (Join-Path $InstallDir "data"))) {
-    Write-Host "  Дані збережено в $InstallDir\data — після повторного встановлення все повернеться."
-    Write-Host "  Щоб прибрати і їх — запустіть видалення ще раз і оберіть «Видалити все разом з даними»."
-  }
-  Write-Host "  Node.js і NSSM залишились (їх можуть використовувати інші програми)."
-  Write-Host "  Їх можна видалити окремо: «Параметри» → «Програми» або winget uninstall OpenJS.NodeJS.LTS / NSSM.NSSM"
+  Write-Host "ІнфоКлас видалено з цього ПК." -ForegroundColor Green
+  if ($mode -eq "archive" -and $zip) { Write-Host "  Дані збережено: $zip" -ForegroundColor Green; Write-Host "  Відновити: install-server.bat → «7 — Відновити дані з архіву» (на цьому чи іншому ПК)." }
+  if ($mode -eq "keep") { Write-Host "  Дані залишились у $data — повторне встановлення в $InstallDir підхопить усе саме." }
+  if ($mode -eq "purge") { Write-Host "  Дані видалено." }
+  if (-not $removeTools) { Write-Host "  Node.js і NSSM залишились (їх можуть використовувати інші програми). Видалити: «Параметри» → «Програми»." }
+  Write-Host "  Тека інсталятора: $Src — її можна видалити вручну, якщо ІнфоКлас більше не потрібен."
 }
 
 # ---------- Архів даних і відновлення (перенесення сервера на інший ПК) ----------
@@ -444,7 +482,7 @@ function Restore-Data([string]$src, [bool]$ask) {
 # ---------- Запуск ----------
 if ($Backup) { $null = Backup-Data; exit 0 }
 if ($Restore) { Restore-Data $Restore $false; exit 0 }
-if ($Uninstall) { Uninstall-Server ([bool]$PurgeData) $false; exit 0 }
+if ($Uninstall) { Uninstall-Server $(if ($PurgeData) { "archive" } else { "keep" }) $false; exit 0 }
 if (-not $Menu) { if ($HasSrc) { Install-Server } else { Update-FromGitHub }; exit 0 }
 
 while ($true) {
@@ -460,7 +498,7 @@ while ($true) {
     Write-Host "  3 — Показати пароль вчителя"
     Write-Host "  4 — Змінити пароль вчителя"
   }
-  if ($ver -or (Test-Path $InstallDir) -or (Get-Service InfoKlas -ErrorAction SilentlyContinue)) { Write-Host "  5 — Видалити сервер" }
+  if ($ver -or (Test-Path $InstallDir) -or (Get-Service InfoKlas -ErrorAction SilentlyContinue)) { Write-Host "  5 — Видалити ІнфоКлас повністю (із запитанням про дані)" }
   if (Test-Path (Join-Path $InstallDir "data\school.db")) { Write-Host "  6 — Зберегти архів даних (резервна копія / перенесення на інший ПК)" }
   Write-Host "  7 — Відновити дані з архіву (перенесення сервера з іншого ПК)"
   Write-Host "  0 — Вихід"
@@ -471,7 +509,7 @@ while ($true) {
       "2" { Update-FromGitHub }
       "3" { if ($ver) { $null = Show-TeacherPassword } }
       "4" { if ($ver) { Set-TeacherPassword (Ask-NewPassword); $null = Show-TeacherPassword } }
-      "5" { Uninstall-Server $false $true }
+      "5" { Uninstall-Server "keep" $true }
       "6" { $null = Backup-Data }
       "7" { Restore-Data "" $true }
       "0" { exit 0 }

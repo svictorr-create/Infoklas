@@ -1,93 +1,117 @@
-﻿<#
+﻿﻿<#
   ІнфоКлас — підготовка учнівського ПК з Windows 10/11.
   Запуск: правою кнопкою на PowerShell → «Запустити від імені адміністратора», потім:
 
     Set-ExecutionPolicy -Scope Process Bypass -Force
-    .\setup-student.ps1 -Installer ".\InfoKlas Kiosk Setup 1.3.0.exe"
+    .\setup-student.ps1 -Installer ".\InfoKlas Kiosk Setup 1.5.0.exe"
 
-  Кіоск стартує САМ, коли учень входить в обліковий запис "uchen" (заблокованим);
-  розблоковується, коли вчитель натискає «Почати урок», і знову блокується після «Завершити урок».
-  Інших облікових записів (вчителів) це не стосується.
-  Додаткові параметри:  -AutoLogin    (Windows одразу входить в обліковий запис учня)
-                        -NoAutoStart  (не запускати кіоск автоматично — лише вручну через Veyon)
+  Скрипт запитає, ДЛЯ КОГО встановити кіоск:
+    1 — окремий обліковий запис учня (рекомендовано). Назву обираєте ви (типово "uchen");
+        запис створюється без прав адміністратора. Інших облікових записів кіоск не торкається.
+    2 — усі користувачі цього ПК, крім адміністраторів (напр. коли учні входять під своїми
+        записами чи шкільним доменом). Кіоск стартує в кожному такому записі, обмеження
+        отримують усі наявні записи без прав адміністратора і всі НОВІ записи цього ПК.
+  Кіоск стартує сам (заблокованим), розблоковується, коли вчитель натискає «Почати урок»,
+  і знову блокується після «Завершити урок».
+
+  Параметри (щоб не питати):
+    -For student -Student "uchen7"   окремий запис учня з такою назвою
+    -For all                         усі користувачі, крім адміністраторів
+    -AutoLogin     Windows одразу входить у запис учня (лише для -For student)
+    -NoAutoStart   не запускати кіоск автоматично — лише вручну через Veyon
 
   Що робить:
    1. тихо встановлює кіоск-клієнт;
-   2. створює локальний обліковий запис учня "uchen" (звичайний користувач, НЕ адміністратор);
-   3. для учня вимикає: Диспетчер задач, командний рядок, редактор реєстру, Панель керування,
+   2. (-For student) створює/оновлює локальний обліковий запис учня — звичайний користувач, НЕ адміністратор;
+   3. для учнів вимикає: Диспетчер задач, командний рядок, редактор реєстру, Панель керування,
       «Виконати…», блокування та зміну пароля (Ctrl+Alt+Del);
    4. ховає «Змінити користувача»;
-   5. додає кіоск в автозапуск облікового запису учня; з -AutoLogin — Windows одразу входить в обліковий запис учня.
+   5. додає кіоск в автозапуск; з -AutoLogin — Windows одразу входить у запис учня.
 #>
 param(
   [string]$Installer = "",
-  [string]$Student = "uchen",
+  [string]$Student = "",
+  [string]$For = "",               # student | all
   [switch]$AutoLogin,
   [switch]$NoAutoStart,
   [string]$StudentPassword = "",   # для автоматичного встановлення (щоб не вводити пароль на кожному ПК)
-  [switch]$Quiet                    # не показувати підсумкові підказки (їх показує скрипт автоматичного встановлення)
+  [string]$ConfigJson = "",        # лише записати налаштування кіоску (сервер, ключ ПК) у профілі учнів і вийти
+  [switch]$Quiet                   # не показувати підсумкові підказки (їх показує скрипт автоматичного встановлення)
 )
 $ErrorActionPreference = "Stop"
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   Write-Host "Запустіть PowerShell від імені адміністратора." -ForegroundColor Red; exit 1
 }
-
-# ---------- 1. Встановлення кіоску ----------
-Write-Host "== 1. Встановлення кіоску" -ForegroundColor Cyan
-if ($Installer -and (Test-Path $Installer)) {
-  Start-Process -FilePath (Resolve-Path $Installer) -ArgumentList "/S" -Wait
-} else {
-  Write-Host "   Інсталятор не вказано — пропускаю (можна встановити пізніше вручну)."
-}
 $KioskExe = "$env:ProgramFiles\InfoKlas Kiosk\InfoKlas Kiosk.exe"
-if (-not (Test-Path $KioskExe)) { Write-Host "   Увага: не знайдено $KioskExe" -ForegroundColor Yellow }
-
-# ---------- 2. Обліковий запис учня ----------
-Write-Host "== 2. Обліковий запис учня: $Student" -ForegroundColor Cyan
-if ($StudentPassword) { $pw = ConvertTo-SecureString $StudentPassword -AsPlainText -Force }
-else {
-  $plain = { param($s) [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
-  while ($true) {
-    $pw = Read-Host "Пароль для '$Student' (знатиме лише вчитель)" -AsSecureString
-    if (-not (& $plain $pw)) { Write-Host "   Пароль не може бути порожнім." -ForegroundColor Yellow; continue }
-    $pw2 = Read-Host "Ще раз" -AsSecureString
-    if ((& $plain $pw) -ceq (& $plain $pw2)) { break }
-    Write-Host "   Паролі не збігаються — спробуйте ще раз." -ForegroundColor Yellow
-  }
-}
-if (-not (Get-LocalUser -Name $Student -ErrorAction SilentlyContinue)) {
-  New-LocalUser -Name $Student -Password $pw -FullName "Учень" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
-} else {
-  Set-LocalUser -Name $Student -Password $pw
-}
-$usersGroup = (Get-LocalGroup -SID "S-1-5-32-545").Name   # «Користувачі» / «Users» незалежно від мови Windows
+$ProgData = Join-Path $env:ProgramData "InfoKlas"
+$Launcher = Join-Path $ProgData "kiosk-start.ps1"
+$HklmRun = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 $adminsGroup = (Get-LocalGroup -SID "S-1-5-32-544").Name
-Add-LocalGroupMember -Group $usersGroup -Member $Student -ErrorAction SilentlyContinue
-Remove-LocalGroupMember -Group $adminsGroup -Member $Student -ErrorAction SilentlyContinue
-Write-Host "   $Student — звичайний користувач без прав адміністратора."
+$usersGroup = (Get-LocalGroup -SID "S-1-5-32-545").Name   # «Користувачі» / «Users» незалежно від мови Windows
 
-# Створюємо профіль учня (одноразовий запуск процесу від його імені), щоб записати його налаштування
-$cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$Student", $pw)
-$profilePath = "$env:SystemDrive\Users\$Student"
-if (-not (Test-Path "$profilePath\NTUSER.DAT")) {
-  Start-Process -FilePath "cmd.exe" -ArgumentList "/c exit" -Credential $cred -LoadUserProfile -WindowStyle Hidden -Wait
-}
-$sid = (Get-LocalUser -Name $Student).SID.Value
-$profilePath = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
-
-# ---------- 3. Обмеження для учня (реєстр його профілю) ----------
-Write-Host "== 3. Обмеження для учня" -ForegroundColor Cyan
-$hive = "HKU\InfoKlasStudent"
-$loaded = $false
-if (-not (Test-Path "Registry::HKEY_USERS\$sid")) { reg load $hive "$profilePath\NTUSER.DAT" | Out-Null; $loaded = $true; $root = "Registry::HKEY_USERS\InfoKlasStudent" }
-else { $root = "Registry::HKEY_USERS\$sid" }
-
+# ---------- Допоміжні функції ----------
 function Set-Reg($path, $name, $value, $type = "DWord") {
   if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
   New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force | Out-Null
 }
-try {
+# SID усіх членів групи «Адміністратори» (через ADSI — працює і з доменними записами, і з «осиротілими» SID)
+function Get-AdminSids {
+  $set = @{}
+  try {
+    $grp = [ADSI]"WinNT://$env:COMPUTERNAME/$adminsGroup,group"
+    foreach ($m in @($grp.Invoke("Members"))) {
+      try { $b = $m.GetType().InvokeMember("objectSid", "GetProperty", $null, $m, $null); $set[(New-Object Security.Principal.SecurityIdentifier($b, 0)).Value] = $true } catch {}
+    }
+  } catch {}
+  return $set
+}
+# Назва облікового запису учня: як у Windows — до 20 символів, без \ / [ ] : ; | = , + * ? < > @ " ` $
+function Test-StudentName([string]$n) {
+  if (-not $n -or $n.Trim() -ne $n) { return "назва не може бути порожньою чи починатися/закінчуватися пробілом" }
+  if ($n.Length -gt 20) { return "назва — не довше 20 символів" }
+  if ($n -notmatch '^[\p{L}\p{Nd}._ -]+$' -or $n.EndsWith(".")) { return "дозволено лише літери, цифри, пробіл, крапку, дефіс і підкреслення (без крапки в кінці)" }
+  if ($n -eq $env:USERNAME) { return "це ваш поточний обліковий запис (адміністратора) — оберіть іншу назву" }
+  $u = Get-LocalUser -Name $n -ErrorAction SilentlyContinue
+  if ($u -and (Get-AdminSids).ContainsKey($u.SID.Value)) { return "'$n' — обліковий запис АДМІНІСТРАТОРА; кіоск у ньому заблокував би обслуговування ПК. Оберіть іншу назву" }
+  return $null
+}
+# Профілі, для яких діє кіоск: @{ Sid; Name; Path } (Sid = "DEFAULT" — шаблон для нових записів)
+function Get-Targets {
+  $list = @()
+  $pl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+  if ($For -eq "student") {
+    $sid = (Get-LocalUser -Name $Student).SID.Value
+    $list += @{ Sid = $sid; Name = $Student; Path = (Get-ItemProperty "$pl\$sid").ProfileImagePath }
+  } else {
+    $admins = Get-AdminSids
+    foreach ($k in Get-ChildItem $pl) {
+      $sid = $k.PSChildName
+      if ($sid -notlike "S-1-5-21-*" -or $admins.ContainsKey($sid)) { continue }
+      $p = (Get-ItemProperty $k.PSPath).ProfileImagePath
+      if (-not $p -or -not (Test-Path (Join-Path $p "NTUSER.DAT"))) { continue }
+      $name = try { (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $p -Leaf }
+      $list += @{ Sid = $sid; Name = $name; Path = $p }
+    }
+    $def = (Get-ItemProperty $pl).Default
+    if (-not $def) { $def = Join-Path $env:SystemDrive "Users\Default" }
+    $def = [Environment]::ExpandEnvironmentVariables($def)
+    if (Test-Path (Join-Path $def "NTUSER.DAT")) { $list += @{ Sid = "DEFAULT"; Name = "(нові облікові записи)"; Path = $def } }
+  }
+  return $list
+}
+# Відкрити реєстр профілю (якщо користувач не увійшов — тимчасово підвантажити NTUSER.DAT)
+function Open-Hive($t) {
+  if ($t.Sid -ne "DEFAULT" -and (Test-Path "Registry::HKEY_USERS\$($t.Sid)")) { return @{ Root = "Registry::HKEY_USERS\$($t.Sid)"; Mount = $null } }
+  $m = "InfoKlas_" + ($t.Sid -replace '[^\w]', '_')
+  reg load "HKU\$m" (Join-Path $t.Path "NTUSER.DAT") 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { return $null }
+  return @{ Root = "Registry::HKEY_USERS\$m"; Mount = "HKU\$m" }
+}
+function Close-Hive($h) {
+  if ($h -and $h.Mount) { [gc]::Collect(); Start-Sleep -Milliseconds 300; reg unload $h.Mount 2>$null | Out-Null }
+}
+function Set-Restrictions($root, [bool]$runPerUser) {
   $sys = "$root\Software\Microsoft\Windows\CurrentVersion\Policies\System"
   Set-Reg $sys "DisableTaskMgr" 1            # Диспетчер задач
   Set-Reg $sys "DisableLockWorkstation" 1    # «Заблокувати» в Ctrl+Alt+Del
@@ -97,14 +121,131 @@ try {
   Set-Reg $exp "NoRun" 1                     # Win+R
   Set-Reg $exp "NoControlPanel" 1            # Панель керування і Параметри
   Set-Reg "$root\Software\Policies\Microsoft\Windows\System" "DisableCMD" 1   # командний рядок
-  # Автозапуск кіоску в обліковому записі учня (заблокованим); -NoAutoStart — вимкнути
+  # Автозапуск кіоску в цьому записі (заблокованим). У режимі «усі користувачі» — спільний запуск з HKLM
   $run = "$root\Software\Microsoft\Windows\CurrentVersion\Run"
-  if (-not $NoAutoStart -and (Test-Path $KioskExe)) { Set-Reg $run "InfoKlasKiosk" "`"$KioskExe`" --from-login" "String" }
+  if ($runPerUser -and -not $NoAutoStart -and (Test-Path $KioskExe)) { Set-Reg $run "InfoKlasKiosk" "`"$KioskExe`" --from-login" "String" }
   elseif (Test-Path $run) { Remove-ItemProperty -Path $run -Name "InfoKlasKiosk" -ErrorAction SilentlyContinue }
-} finally {
-  [gc]::Collect(); Start-Sleep -Milliseconds 500
-  if ($loaded) { reg unload $hive | Out-Null }
 }
+
+# ---------- 0. Для кого ----------
+$For = $For.ToLower()
+if ($For -notin @("student", "all")) {
+  if ($Quiet -or $ConfigJson) { $For = "student" }
+  else {
+    Write-Host ""
+    Write-Host "  Для кого встановити кіоск на цьому ПК?" -ForegroundColor Cyan
+    Write-Host "  1 — Окремий обліковий запис учня (рекомендовано; назву оберете далі, типово uchen)"
+    Write-Host "  2 — Усі користувачі цього ПК, крім адміністраторів"
+    while ($true) {
+      $a = Read-Host "  Ваш вибір [Enter = 1]"
+      if ($a -in @("", "1")) { $For = "student"; break }
+      if ($a -eq "2") { $For = "all"; break }
+    }
+  }
+}
+if ($For -eq "student") {
+  if (-not $Student) {
+    if ($Quiet -or $ConfigJson) { $Student = "uchen" }
+    else {
+      while ($true) {
+        $a = (Read-Host "  Назва облікового запису учня [Enter = uchen]").Trim()
+        if (-not $a) { $a = "uchen" }
+        $err = Test-StudentName $a
+        if (-not $err) { $Student = $a; break }
+        Write-Host "   $err" -ForegroundColor Yellow
+      }
+    }
+  }
+  $err = Test-StudentName $Student
+  if ($err) { Write-Host "Обліковий запис '$Student': $err." -ForegroundColor Red; exit 1 }
+}
+
+# ---------- Лише налаштування кіоску (викликає скрипт автоматичного встановлення після реєстрації ПК) ----------
+if ($ConfigJson) {
+  foreach ($t in Get-Targets) {
+    $dir = Join-Path $t.Path "AppData\Roaming\infoklas-kiosk"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dir "config.json"), $ConfigJson, (New-Object Text.UTF8Encoding $false))
+    if ($t.Sid -ne "DEFAULT") { icacls $dir /grant "*$($t.Sid):(OI)(CI)F" /T /Q | Out-Null }
+    Write-Host "   налаштування кіоску: $($t.Name)"
+  }
+  $global:LASTEXITCODE = 0; return
+}
+
+# ---------- 1. Встановлення кіоску ----------
+Write-Host "== 1. Встановлення кіоску" -ForegroundColor Cyan
+if ($Installer -and (Test-Path $Installer)) {
+  Start-Process -FilePath (Resolve-Path $Installer) -ArgumentList "/S" -Wait
+} else {
+  Write-Host "   Інсталятор не вказано — пропускаю (можна встановити пізніше вручну)."
+}
+if (-not (Test-Path $KioskExe)) { Write-Host "   Увага: не знайдено $KioskExe" -ForegroundColor Yellow }
+
+# ---------- 2. Обліковий запис учня ----------
+if ($For -eq "student") {
+  Write-Host "== 2. Обліковий запис учня: $Student" -ForegroundColor Cyan
+  $exists = [bool](Get-LocalUser -Name $Student -ErrorAction SilentlyContinue)
+  if ($StudentPassword) { $pw = ConvertTo-SecureString $StudentPassword -AsPlainText -Force }
+  else {
+    $plain = { param($s) [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
+    while ($true) {
+      $pw = Read-Host "Пароль для '$Student' (знатиме лише вчитель)" -AsSecureString
+      if (-not (& $plain $pw)) { Write-Host "   Пароль не може бути порожнім." -ForegroundColor Yellow; continue }
+      $pw2 = Read-Host "Ще раз" -AsSecureString
+      if ((& $plain $pw) -ceq (& $plain $pw2)) { break }
+      Write-Host "   Паролі не збігаються — спробуйте ще раз." -ForegroundColor Yellow
+    }
+  }
+  if (-not $exists) {
+    New-LocalUser -Name $Student -Password $pw -FullName "Учень" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
+    Write-Host "   створено обліковий запис '$Student'"
+  } else {
+    Set-LocalUser -Name $Student -Password $pw
+    Write-Host "   обліковий запис '$Student' уже був — пароль оновлено"
+  }
+  Add-LocalGroupMember -Group $usersGroup -Member $Student -ErrorAction SilentlyContinue
+  Write-Host "   $Student — звичайний користувач без прав адміністратора."
+
+  # Створюємо профіль учня (одноразовий запуск процесу від його імені), щоб записати його налаштування
+  $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$Student", $pw)
+  $sid = (Get-LocalUser -Name $Student).SID.Value
+  $pp = try { (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath } catch { $null }
+  if (-not $pp -or -not (Test-Path "$pp\NTUSER.DAT")) {
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c exit" -Credential $cred -LoadUserProfile -WindowStyle Hidden -Wait
+  }
+} else {
+  Write-Host "== 2. Усі користувачі ПК, крім адміністраторів" -ForegroundColor Cyan
+  Write-Host "   Окремий обліковий запис учня не створюється."
+  if ($AutoLogin) { Write-Host "   Автовхід доступний лише для окремого запису учня — пропускаю." -ForegroundColor Yellow; $AutoLogin = $false }
+}
+
+# ---------- 3. Обмеження й автозапуск ----------
+Write-Host "== 3. Обмеження й автозапуск кіоску" -ForegroundColor Cyan
+$targets = @(Get-Targets)
+foreach ($t in $targets) {
+  $h = Open-Hive $t
+  if (-not $h) { Write-Host "   $($t.Name): профіль зайнятий — пропущено (повторіть, коли цей користувач вийде з системи)" -ForegroundColor Yellow; continue }
+  try { Set-Restrictions $h.Root ($For -eq "student"); Write-Host "   $($t.Name)" }
+  finally { Close-Hive $h }
+}
+if ($For -eq "all" -and -not $NoAutoStart -and (Test-Path $KioskExe)) {
+  # Спільний автозапуск для всіх; адміністраторам кіоск не запускається (перевірка групи S-1-5-32-544)
+  New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
+  $ps = @(
+    '# ІнфоКлас: запуск кіоску при вході в Windows (усі користувачі, крім адміністраторів)',
+    'if ((whoami /groups /fo csv | Out-String) -match "S-1-5-32-544") { exit }',
+    "Start-Process -FilePath `"$KioskExe`" -ArgumentList `"--from-login`""
+  ) -join "`r`n"
+  [IO.File]::WriteAllText($Launcher, $ps, (New-Object Text.UTF8Encoding $true))
+  Set-Reg $HklmRun "InfoKlasKiosk" "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`"" "String"
+  Write-Host "   автозапуск для всіх користувачів (крім адміністраторів) увімкнено"
+} else {
+  # окремий запис учня (або без автозапуску): спільного автозапуску не потрібно
+  Remove-ItemProperty -Path $HklmRun -Name "InfoKlasKiosk" -ErrorAction SilentlyContinue
+  Remove-Item -Force $Launcher -ErrorAction SilentlyContinue
+}
+Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskFor" $For "String"
+Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskStudent" $(if ($For -eq "student") { $Student } else { "" }) "String"
 
 # ---------- 4. Налаштування комп'ютера ----------
 Write-Host "== 4. Налаштування комп'ютера" -ForegroundColor Cyan
@@ -112,19 +253,26 @@ Set-Reg "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" "HideF
 # Учні не повинні бачити заставку з блокуванням — кіоск блокує сам
 Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization" "NoLockScreen" 1
 
+$wl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 if ($AutoLogin) {
   # Увага: пароль автовходу зберігається в реєстрі. Безпечніше — утиліта Sysinternals Autologon.
-  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw))
-  $wl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+  $plainPw = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw))
   Set-Reg $wl "AutoAdminLogon" "1" "String"
   Set-Reg $wl "DefaultUserName" $Student "String"
   Set-Reg $wl "DefaultDomainName" $env:COMPUTERNAME "String"
-  Set-Reg $wl "DefaultPassword" $plain "String"
+  Set-Reg $wl "DefaultPassword" $plainPw "String"
   Write-Host "   Автовхід у '$Student' увімкнено."
 }
 
+$global:LASTEXITCODE = 0
 if ($Quiet) { return }
 Write-Host ""
 Write-Host "Готово. Перезавантажте ПК." -ForegroundColor Green
-Write-Host "Перший запуск кіоску (з Veyon) попросить адресу сервера, номер ПК і логін вчителя — це один раз."
+if ($For -eq "student") { Write-Host "Кіоск стартуватиме в обліковому записі '$Student'. Інших записів це не стосується." }
+else {
+  Write-Host "Кіоск стартуватиме в усіх облікових записах без прав адміністратора, зокрема в НОВИХ."
+  Write-Host "Обмеження (Диспетчер задач, cmd, Панель керування…) отримають і нові записи — навіть адміністраторські;" -ForegroundColor Yellow
+  Write-Host "тому нових адміністраторів краще створювати до встановлення кіоску або зняти обмеження вручну." -ForegroundColor Yellow
+}
+Write-Host "Перший запуск кіоску попросить адресу сервера, номер ПК і логін вчителя — один раз у кожному обліковому записі."
 Write-Host "Обліковий запис адміністратора не змінено — ним ви й надалі обслуговуєте ПК."

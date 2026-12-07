@@ -1441,11 +1441,19 @@ app.post('/api/enroll-tokens', auth, teacher, h(req => {
   let code; do { code = Array.from({ length: 6 }, () => ABC[crypto.randomInt(ABC.length)]).join(''); } while (get('SELECT 1 FROM enroll_tokens WHERE code=?', code));
   // Пароль uchen: «same» — однаковий для всіх ПК (вчитель вказує зараз, сервер підставляє його в скрипт,
   // поки діє ключ); «manual» — скрипт питає пароль на кожному ПК
-  const pw = req.body.pw_mode === 'same' ? String(req.body.student_password || '') : '';
-  if (req.body.pw_mode === 'same' && !pw) bad('Вкажіть пароль для облікового запису uchen');
+  // Для кого кіоск: «student» — окремий обліковий запис учня (назву обирає вчитель, типово uchen);
+  // «all» — усі користувачі ПК, крім адміністраторів (пароль не потрібен)
+  const kioskFor = req.body.kiosk_for === 'all' ? 'all' : 'student';
+  const name = kioskFor === 'student' ? String(req.body.student_name || 'uchen').trim() : '';
+  if (kioskFor === 'student') {
+    if (!name || name.length > 20 || !/^[\p{L}\p{Nd}._ -]+$/u.test(name) || name.endsWith('.')) bad('Назва облікового запису: до 20 символів — літери, цифри, пробіл, крапка, дефіс, підкреслення (без крапки в кінці)');
+    if (/^(administrator|адміністратор|администратор|admin|guest|гість|defaultaccount|wdagutilityaccount)$/i.test(name)) bad(`«${name}» — системний обліковий запис Windows, оберіть іншу назву`);
+  }
+  const pw = kioskFor === 'student' && req.body.pw_mode === 'same' ? String(req.body.student_password || '') : '';
+  if (kioskFor === 'student' && req.body.pw_mode === 'same' && !pw) bad(`Вкажіть пароль для облікового запису ${name}`);
   if (/["\r\n]/.test(pw)) bad('Пароль не може містити лапки " і переноси рядка');
-  run('INSERT INTO enroll_tokens(token,expires_at,code,autologin,student_pw) VALUES(?,?,?,?,?)', token, expires_at, code, req.body.autologin ? 1 : 0, pw || null);
-  return { token, code, expires_at, pw_mode: pw ? 'same' : 'manual' };
+  run('INSERT INTO enroll_tokens(token,expires_at,code,autologin,student_pw,kiosk_for,student_name) VALUES(?,?,?,?,?,?,?)', token, expires_at, code, kioskFor === 'student' && req.body.autologin ? 1 : 0, pw || null, kioskFor, name || null);
+  return { token, code, expires_at, pw_mode: pw ? 'same' : 'manual', kiosk_for: kioskFor, student_name: name };
 }));
 app.delete('/api/enroll-tokens/:token', auth, teacher, h(req => { run('UPDATE enroll_tokens SET revoked=1, student_pw=NULL WHERE token=?', req.params.token); return { ok: true }; }));
 // Пароль uchen не зберігається довше, ніж діє ключ встановлення
@@ -1476,10 +1484,12 @@ app.get('/k/:code', (req, res) => {
 });
 app.get('/kiosk/install.ps1', (req, res) => {
   if (!validEnrollToken(req.query.t)) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
-  const t = get('SELECT student_pw FROM enroll_tokens WHERE token=?', String(req.query.t));
+  const t = get('SELECT student_pw, kiosk_for, student_name FROM enroll_tokens WHERE token=?', String(req.query.t));
   const tpl = fs.readFileSync(path.join(__dirname, 'kiosk-install.ps1'), 'utf8')
     .replace('__SERVER__', serverOrigin(req)).replace('__TOKEN__', String(req.query.t).replace(/[^\w-]/g, ''))
-    .replace('__PWB64__', t?.student_pw ? Buffer.from(t.student_pw, 'utf8').toString('base64') : '');
+    .replace('__PWB64__', t?.student_pw ? Buffer.from(t.student_pw, 'utf8').toString('base64') : '')
+    .replace('__FOR__', t?.kiosk_for === 'all' ? 'all' : 'student')
+    .replace('__STUDENT__', String(t?.student_name || 'uchen').replace(/[^\p{L}\p{Nd}._ -]/gu, ''));
   res.type('text/plain; charset=utf-8').send('﻿' + tpl.replace(/\r?\n/g, '\r\n')); // BOM — щоб Windows PowerShell 5.1 правильно читав кирилицю
 });
 app.get('/kiosk/setup.exe', (req, res) => {

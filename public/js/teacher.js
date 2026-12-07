@@ -754,7 +754,7 @@ async function livePage(id) {
         <p>Присутні: <b>${present}</b> з ${L.students.length} · здали роботу: <b>${finished}</b> · зараз у системі: <b>${online}</b></p>
         <label class="switch"><input type="checkbox" id="endclose" checked> <b>Закрити сесії учнів на ПК класу</b></label>
         <p class="hint">Кожен ПК надішле вчителю останню версію файлів з робочої папки учня, після чого учні вийдуть із системи. Виконані кроки, позначки й оцінки вже збережено. Наступний клас входить з чистого екрана. Сесії вдома не закриваються.</p>
-        <p class="muted">Хто не відмічений — буде записаний як відсутній.${L.closeKiosk ? ' Кіоски після цього закриються (або заблокуються в записі uchen).' : ''}</p>
+        <p class="muted">Хто не відмічений — буде записаний як відсутній.${L.closeKiosk ? ' Кіоски після цього закриються (або заблокуються, якщо стартували автоматично в записі учня).' : ''}</p>
         <div class="row"><button class="btn primary big" id="endgo">🏁 Завершити урок</button><button class="btn ghost" id="endno">Скасувати</button></div>`);
       $('#endno', m.el).onclick = m.close;
       $('#endgo', m.el).onclick = async () => {
@@ -1156,21 +1156,28 @@ async function devicesPage() {
         <li><b>Адреса сервера для учнівських ПК:</b>
           <input id="korigin" list="korigins" value="${esc(origins[0] || location.origin)}"><datalist id="korigins">${origins.map(o => `<option value="${esc(o)}">`).join('')}</datalist>
           ${isLocal ? '<div class="hint">Ви відкрили систему як localhost — учнівським ПК потрібна мережева адреса сервера (запропоновано автоматично).</div>' : ''}</li>
-        <li><b>Пароль облікового запису <code>uchen</code></b> (знатимете лише ви):
+        <li><b>Для кого встановити кіоск на ПК:</b>
+          <div class="pw-modes">
+            <label class="switch"><input type="radio" name="kfor" value="student" checked> Окремий обліковий запис учня (рекомендовано) — назва:</label>
+            <input id="kname" type="text" autocomplete="off" value="uchen" maxlength="20" placeholder="uchen">
+            <label class="switch"><input type="radio" name="kfor" value="all"> Усі користувачі ПК, крім адміністраторів</label>
+          </div>
+          <div class="hint" id="kforhint">Запис учня створюється на кожному ПК без прав адміністратора; кіоск стартує лише в ньому, інших записів (вчителів) це не стосується. Назва — до 20 символів: літери, цифри, пробіл, <code>. - _</code>.</div></li>
+        <li class="kstudent"><b>Пароль облікового запису <code class="kn">uchen</code></b> (знатимете лише ви):
           <div class="pw-modes">
             <label class="switch"><input type="radio" name="kpwm" value="same" checked> Однаковий для всіх ПК — вказую зараз:</label>
-            <input id="kpw" type="text" autocomplete="off" placeholder="пароль для uchen">
+            <input id="kpw" type="text" autocomplete="off" placeholder="пароль запису учня">
             <label class="switch"><input type="radio" name="kpwm" value="manual"> Вводити вручну на кожному ПК (скрипт попросить пароль двічі)</label>
           </div>
           <div class="hint">Однаковий пароль не записується у файл і посилання: сервер передає його скрипту, лише поки діє ключ (8 год), потім забуває.</div>
-          <label class="switch"><input type="checkbox" id="kauto"> після ввімкнення ПК одразу входить в <code>uchen</code> (автовхід)</label></li>
+          <label class="switch"><input type="checkbox" id="kauto"> після ввімкнення ПК одразу входить в <code class="kn">uchen</code> (автовхід)</label></li>
         <li><button class="btn primary" id="kgen" ${KI.installer && KI.setup_script ? '' : 'disabled'}>🔑 Створити файл встановлення (діє 8 год)</button>
           ${KI.setup_script ? '' : '<div class="warn-text">На сервері немає kiosk/windows/setup-student.ps1 — оновіть сервер.</div>'}</li>
       </ol>
       <div id="kout"></div>
     </section>
     <section class="card"><h3>▶ Запуск кіоску</h3>
-      <p><b>Автоматично:</b> в обліковому записі учня <code>uchen</code> кіоск стартує сам (заблокованим), розблоковується, коли ви натискаєте «▶ Почати урок», і знову блокується після «🏁 Завершити урок».</p>
+      <p><b>Автоматично:</b> в обліковому записі учня (типово <code>uchen</code>, або в усіх записах без прав адміністратора — як обрали при встановленні) кіоск стартує сам (заблокованим), розблоковується, коли ви натискаєте «▶ Почати урок», і знову блокується після «🏁 Завершити урок».</p>
       <p class="muted"><b>Вручну (запасний варіант):</b> Veyon → виділіть комп'ютери → <b>«Запустити програму»</b> і вставте команду:</p>
       <p>Windows: <code>"C:\\Program Files\\InfoKlas Kiosk\\InfoKlas Kiosk.exe" --open</code></p>
       <p>Linux Mint: <code>infoklas-kiosk --open</code></p>
@@ -1213,15 +1220,26 @@ async function devicesPage() {
     await api('/kiosk-installer', { body: fd }); toast('Інсталятор збережено на сервері'); render();
   };
   $$('input[name=kpwm]').forEach(r => r.onchange = () => { $('#kpw').disabled = $('input[name=kpwm]:checked').value !== 'same'; });
+  const kforUpd = () => {
+    const all = $('input[name=kfor]:checked').value === 'all';
+    $('#kname').disabled = all; $$('.kstudent').forEach(e => e.hidden = all);
+    $$('.kn').forEach(e => e.textContent = $('#kname').value.trim() || 'uchen');
+    $('#kforhint').innerHTML = all
+      ? 'Кіоск стартує в <b>кожному</b> обліковому записі без прав адміністратора (і в нових записах цього ПК); обмеження (Диспетчер задач, cmd, Панель керування) отримають усі такі записи. Адміністратори працюють як звичайно. Окремий запис учня не створюється, пароль не потрібен.'
+      : 'Запис учня створюється на кожному ПК без прав адміністратора; кіоск стартує лише в ньому, інших записів (вчителів) це не стосується. Назва — до 20 символів: літери, цифри, пробіл, <code>. - _</code>.';
+  };
+  $$('input[name=kfor]').forEach(r => r.onchange = kforUpd); $('#kname').oninput = kforUpd;
   $('#kgen').onclick = async () => {
     const origin = $('#korigin').value.trim().replace(/\/+$/, '');
-    const pwMode = $('input[name=kpwm]:checked').value;
+    const kfor = $('input[name=kfor]:checked').value, kname = $('#kname').value.trim() || 'uchen';
+    if (kfor === 'student' && (kname.length > 20 || !/^[\p{L}\p{Nd}._ -]+$/u.test(kname) || kname.endsWith('.'))) { $('#kname').focus(); return toast('Назва облікового запису: до 20 символів — літери, цифри, пробіл, крапка, дефіс, підкреслення', 'err'); }
+    const pwMode = kfor === 'all' ? 'manual' : $('input[name=kpwm]:checked').value;
     const pw = pwMode === 'same' ? $('#kpw').value : '';
     if (!/^https?:\/\/[^/]+$/.test(origin)) return toast('Вкажіть адресу сервера, напр. http://192.168.1.10:3000', 'err');
-    if (pwMode === 'same' && !pw) { $('#kpw').focus(); return toast('Вкажіть пароль для uchen або оберіть «Вводити вручну на кожному ПК»', 'err'); }
+    if (pwMode === 'same' && !pw) { $('#kpw').focus(); return toast(`Вкажіть пароль для ${kname} або оберіть «Вводити вручну на кожному ПК»`, 'err'); }
     if (/["\r\n]/.test(pw)) return toast('Пароль не може містити лапки "', 'err');
-    const auto = $('#kauto').checked;
-    const t = await api('/enroll-tokens', { body: { hours: 8, autologin: auto, pw_mode: pwMode, student_password: pw } });
+    const auto = kfor === 'student' && $('#kauto').checked;
+    const t = await api('/enroll-tokens', { body: { hours: 8, autologin: auto, pw_mode: pwMode, student_password: pw, kiosk_for: kfor, student_name: kname } });
     const args = auto ? '-AutoLogin' : '';
     const ps = `$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $f=Join-Path $env:TEMP 'infoklas-install.ps1'; Invoke-WebRequest -UseBasicParsing '${origin}/kiosk/install.ps1?t=${t.token}' -OutFile $f; & $f ${args}`.trim();
     const bat = ['@echo off',
@@ -1245,12 +1263,13 @@ async function devicesPage() {
       <div class="short-link"><div>🔗 <b>Без флешки:</b> на учнівському ПК відкрийте в браузері</div>
         <code class="big-link">${esc(origin)}/k/${t.code}</code>
         <div class="hint">— скачається той самий install-kiosk.bat. Браузер може попередити про тип файлу — «Зберегти»/«Залишити».</div></div>
-      <p>${t.pw_mode === 'same' ? '🔑 Пароль <code>uchen</code>: <b>однаковий для всіх ПК</b> — скрипт візьме його з сервера сам (поки діє ключ).' : '⌨️ Пароль <code>uchen</code>: <b>вручну</b> — скрипт попросить ввести його двічі на кожному ПК.'}</p>
+      <p>${t.kiosk_for === 'all' ? '👥 Кіоск — для <b>усіх користувачів</b> ПК, крім адміністраторів.' : `👤 Кіоск — в обліковому записі учня <code>${esc(t.student_name)}</code>.`}
+        ${t.kiosk_for === 'all' ? '' : t.pw_mode === 'same' ? `🔑 Пароль <code>${esc(t.student_name)}</code>: <b>однаковий для всіх ПК</b> — скрипт візьме його з сервера сам (поки діє ключ).` : `⌨️ Пароль <code>${esc(t.student_name)}</code>: <b>вручну</b> — скрипт попросить ввести його двічі на кожному ПК.`}</p>
       <button class="btn" id="kagain">⬇ Завантажити ще раз</button>
       <h4>На кожному учнівському ПК</h4>
       <ol><li>Завантажте <b>install-kiosk.bat</b> за посиланням вище (або скопіюйте з флешки).</li>
         <li>Правою кнопкою → <b>«Запуск від імені адміністратора»</b> (якщо Windows попередить — «Докладніше» → «Усе одно запустити»).</li>
-        <li>Підтвердіть <b>номер ПК</b> (Enter — номер з імені комп'ютера)${t.pw_mode === 'same' ? '' : ', введіть <b>пароль uchen</b> двічі'} і зачекайте 2–3 хв до напису «ГОТОВО».</li>
+        <li>Підтвердіть <b>номер ПК</b> (Enter — номер з імені комп'ютера)${t.kiosk_for === 'all' || t.pw_mode === 'same' ? '' : `, введіть <b>пароль ${esc(t.student_name)}</b> двічі`} і зачекайте 2–3 хв до напису «ГОТОВО».</li>
         <li>Перезавантажте ПК — він з'явиться в таблиці нижче.</li></ol>
       <details><summary>Або команда для PowerShell (від імені адміністратора)</summary>
         <pre class="cmd">Set-ExecutionPolicy -Scope Process Bypass -Force; ${esc(ps)}</pre></details>
@@ -1303,7 +1322,7 @@ async function settingsPage() {
       <div class="row wrap"><input id="site-add" placeholder="Додати сайт, напр. https://www.example-games.com"><button class="btn" id="site-addb" type="button">+ Додати до списку</button></div>
       <label>Термін дії одноразового коду, хв<input type="number" id="ttl" value="${s.unlock_ttl}"></label>
       <label class="switch"><input type="checkbox" id="uos" ${s.unlock_on_start ? 'checked' : ''}> Розблоковувати кіоски, коли я натискаю «▶ Почати урок»</label><br><br>
-      <label class="switch"><input type="checkbox" id="cke" ${s.close_kiosk_on_end ? 'checked' : ''}> Після «🏁 Завершити урок»: кіоск з автозапуску (обліковий запис <code>uchen</code>) <b>блокується</b>, запущений вручну через Veyon — <b>закривається</b></label><br><br>
+      <label class="switch"><input type="checkbox" id="cke" ${s.close_kiosk_on_end ? 'checked' : ''}> Після «🏁 Завершити урок»: кіоск з автозапуску (обліковий запис учня) <b>блокується</b>, запущений вручну через Veyon — <b>закривається</b></label><br><br>
       <button class="btn primary" id="sv">Зберегти</button></section>
     <section class="card"><h3>Номер цього комп'ютера (для входу з браузера без кіоску)</h3>
       <p class="muted">Відкрийте цю сторінку на кожному учнівському ПК один раз і вкажіть номер. Тоді система знатиме, хто за яким комп'ютером.</p>

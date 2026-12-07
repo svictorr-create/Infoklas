@@ -5,8 +5,10 @@
   Що робить:
    1. питає номер ПК (пропонує номер з імені комп'ютера, напр. KAB12-PC05 -> 5);
    2. завантажує з сервера інсталятор кіоску і скрипт підготовки;
-   3. встановлює кіоск, створює запис "uchen" без прав адміністратора, вмикає обмеження й автозапуск;
-   4. реєструє ПК на сервері (без вікна «Перше налаштування») і записує налаштування кіоску для "uchen".
+   3. встановлює кіоск — для окремого облікового запису учня (назву задав вчитель, типово "uchen";
+      створюється без прав адміністратора) або для всіх користувачів ПК, крім адміністраторів;
+      вмикає обмеження й автозапуск;
+   4. реєструє ПК на сервері (без вікна «Перше налаштування») і записує налаштування кіоску.
 #>
 param(
   [int]$Pc = 0,
@@ -19,8 +21,10 @@ $ProgressPreference = "SilentlyContinue"   # без цього Invoke-WebRequest
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Server = "__SERVER__"
 $Token = "__TOKEN__"
-$PwB64 = "__PWB64__"     # однаковий пароль uchen для всіх ПК (якщо вчитель його вказав); інакше — питаємо тут
-$Student = "uchen"
+$PwB64 = "__PWB64__"     # однаковий пароль запису учня для всіх ПК (якщо вчитель його вказав); інакше — питаємо тут
+$For = "__FOR__"         # student — окремий обліковий запис учня; all — усі користувачі, крім адміністраторів
+$Student = "__STUDENT__"
+if ($For -ne "all") { $For = "student"; if (-not $Student) { $Student = "uchen" } }
 
 function Fail($msg) { Write-Host ""; Write-Host "ПОМИЛКА: $msg" -ForegroundColor Red; exit 1 }
 
@@ -30,6 +34,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 Write-Host ""
 Write-Host "  ІнфоКлас — встановлення кіоску" -ForegroundColor Cyan
 Write-Host "  Сервер: $Server   Комп'ютер: $env:COMPUTERNAME"
+Write-Host $(if ($For -eq "all") { "  Кіоск: для всіх користувачів ПК, крім адміністраторів" } else { "  Кіоск: в обліковому записі учня '$Student'" })
 Write-Host ""
 
 # ---------- Номер ПК ----------
@@ -46,12 +51,12 @@ if ($Pc -le 0) {
 if ($Pc -le 0 -or $Pc -gt 99) { Fail "невірний номер ПК." }
 Write-Host "== Номер ПК: $Pc" -ForegroundColor Cyan
 
-# ---------- Пароль облікового запису uchen ----------
-if (-not $StudentPassword -and $PwB64) {
+# ---------- Пароль облікового запису учня ----------
+if ($For -eq "student" -and -not $StudentPassword -and $PwB64) {
   $StudentPassword = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($PwB64))
   Write-Host "== Пароль '$Student': однаковий для всіх ПК (вказав вчитель)" -ForegroundColor Cyan
 }
-if (-not $StudentPassword) {
+if ($For -eq "student" -and -not $StudentPassword) {
   Write-Host "== Пароль облікового запису '$Student' для цього ПК (знатиме лише вчитель)" -ForegroundColor Cyan
   $plain = { param($s) [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) }
   while ($true) {
@@ -76,7 +81,8 @@ try {
 Unblock-File $exe, $ps1 -ErrorAction SilentlyContinue
 
 # ---------- Встановлення та підготовка запису учня ----------
-& $ps1 -Installer $exe -Student $Student -StudentPassword $StudentPassword -AutoLogin:$AutoLogin -Quiet
+& $ps1 -Installer $exe -For $For -Student $Student -StudentPassword $StudentPassword -AutoLogin:$AutoLogin -Quiet
+if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { Fail "підготовка ПК не завершилась (див. повідомлення вище)." }
 
 # ---------- Реєстрація ПК на сервері ----------
 Write-Host "== Реєстрація ПК $Pc на сервері" -ForegroundColor Cyan
@@ -85,18 +91,14 @@ try {
   $r = Invoke-RestMethod -Method Post -Uri "$Server/api/device/register" -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
 } catch { Fail "сервер не зареєстрував ПК: $($_.Exception.Message)" }
 
-# Налаштування кіоску для облікового запису учня (замість вікна «Перше налаштування ПК»)
-$sid = (Get-LocalUser -Name $Student).SID.Value
-$profilePath = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
-$cfgDir = Join-Path $profilePath "AppData\Roaming\infoklas-kiosk"
-New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+# Налаштування кіоску для облікових записів учнів (замість вікна «Перше налаштування ПК»)
 $cfg = [ordered]@{ server = $Server; key = $r.key; hotp_secret = $r.hotp_secret; computer_no = [int]$r.computer_no; counter = 0 } | ConvertTo-Json
-[IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfg, (New-Object Text.UTF8Encoding $false))
-icacls $cfgDir /grant "${Student}:(OI)(CI)F" /T /Q | Out-Null
+& $ps1 -For $For -Student $Student -ConfigJson $cfg -Quiet
 
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 Write-Host ""
 Write-Host "  ГОТОВО: ПК $Pc ($env:COMPUTERNAME) зареєстровано на сервері." -ForegroundColor Green
-Write-Host "  Перезавантажте комп'ютер і увійдіть в обліковий запис '$Student' — кіоск стартує заблокованим."
+if ($For -eq "all") { Write-Host "  Перезавантажте комп'ютер: у кожному обліковому записі без прав адміністратора кіоск стартує заблокованим." }
+else { Write-Host "  Перезавантажте комп'ютер і увійдіть в обліковий запис '$Student' — кіоск стартує заблокованим." }
 Write-Host "  На сторінці «Комп'ютери» цей ПК з'явиться як «онлайн»."
 Write-Host ""

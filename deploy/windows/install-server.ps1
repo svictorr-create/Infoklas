@@ -156,6 +156,7 @@ function Install-Server {
   # installed.json (яку версію з GitHub встановлено) запише Update-FromGitHub; встановлення з теки — версія невідома
   Remove-Item -Force (Join-Path $InstallDir "installed.json") -ErrorAction SilentlyContinue
   foreach ($item in "server", "public", "package.json", "package-lock.json") { Copy-Item -Recurse -Force (Join-Path $Src $item) $InstallDir }
+  if (Test-Path (Join-Path $Src "installed.json")) { Copy-Item -Force (Join-Path $Src "installed.json") $InstallDir }   # InfoKlas-Setup.exe знає свою версію
   New-Item -ItemType Directory -Force -Path "$InstallDir\kiosk" | Out-Null
   Copy-Item -Recurse -Force (Join-Path $Src "kiosk\windows") "$InstallDir\kiosk"   # скрипт підготовки учнівських ПК (роздає сервер)
   Push-Location $InstallDir

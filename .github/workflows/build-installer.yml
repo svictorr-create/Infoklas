@@ -1,0 +1,51 @@
+# Інсталятор сервера одним файлом: InfoKlas-Setup.exe (~1 МБ) замість великого архіву репозиторію.
+# Збирається сам після змін на main; постійне посилання для завантаження:
+#   https://github.com/svictorr-create/Infoklas/releases/download/installer/InfoKlas-Setup.exe
+name: Інсталятор сервера
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['server/**', 'public/**', 'package.json', 'package-lock.json', 'deploy/windows/**', 'kiosk/windows/**', '.github/workflows/build-installer.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: NSIS
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - name: Пакет (лише потрібне для сервера)
+        run: |
+          mkdir -p pkg/deploy pkg/kiosk
+          cp -r server public package.json package-lock.json pkg/
+          cp -r deploy/windows pkg/deploy/
+          cp -r kiosk/windows pkg/kiosk/
+          rm -f pkg/deploy/windows/setup.nsi
+          mv pkg/deploy/windows/setup.ps1 pkg/setup.ps1
+          # точна версія: сервер знатиме, що встановлено, і покаже «Доступна нова версія»
+          printf '{"sha":"%s","date":"%s"}' "$GITHUB_SHA" "$(git show -s --format=%cI HEAD)" > pkg/installed.json
+          du -sh pkg
+      - name: Збірка InfoKlas-Setup.exe
+        run: |
+          V=$(node -p "require('./package.json').version")
+          cp deploy/windows/setup.nsi .
+          makensis -V2 -DVERSION=$V setup.nsi
+          ls -la InfoKlas-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: infoklas-setup
+          path: InfoKlas-Setup.exe
+      - name: Публікація (реліз «installer», файл InfoKlas-Setup.exe)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          NOTES="Сервер ІнфоКлас $V ($(git show -s --format=%cs HEAD)). Завантажте InfoKlas-Setup.exe і запустіть — відкриється меню встановлення (1 — встановити). Потрібен інтернет (Node.js і залежності). Кіоск сервер завантажить сам."
+          if gh release view installer >/dev/null 2>&1; then
+            gh release upload installer InfoKlas-Setup.exe --clobber
+            gh release edit installer --title "Інсталятор сервера ІнфоКлас $V" --notes "$NOTES"
+          else
+            gh release create installer InfoKlas-Setup.exe --title "Інсталятор сервера ІнфоКлас $V" --notes "$NOTES" --latest
+          fi

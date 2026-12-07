@@ -1646,6 +1646,8 @@ async function checkUpdates() {
       }
     }
   } catch (e) { console.error('Перевірка оновлень сервера:', e.message); }
+  // Новий сервер: інсталятор кіоску з GitHub — одразу, щоб можна було встановлювати кіоск на ПК учнів
+  if (!kioskInstaller()) { try { const k = await fetchKiosk(); console.log('Інсталятор кіоску', k.version, 'завантажено з GitHub'); } catch (e) { console.error('Інсталятор кіоску з GitHub:', e.message); } }
   try {
     const k = await latestKiosk(), have = kioskInstaller();
     const devVer = all('SELECT kiosk_version v FROM devices WHERE kiosk_version IS NOT NULL').map(d => d.v).sort(cmpVer)[0];

@@ -58,5 +58,5 @@ jobs:
           if gh release view "kiosk-v$V" >/dev/null 2>&1; then
             gh release upload "kiosk-v$V" "${FILES[@]}" --clobber
           else
-            gh release create "kiosk-v$V" "${FILES[@]} --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
+            gh release create "kiosk-v$V" "${FILES[@]}" --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
           fi

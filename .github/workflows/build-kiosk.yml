@@ -53,10 +53,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V=$(node -p "require('./kiosk/package.json').version")
-          FILES=$(find out -name '*.exe' -o -name '*.deb' | tr '\n' ' ')
-          echo "Кіоск $V: $FILES"
+          mapfile -d '' FILES < <(find out \( -name '*.exe' -o -name '*.deb' \) -print0)   # у назвах є пробіли
+          echo "Кіоск $V: ${FILES[*]}"
           if gh release view "kiosk-v$V" >/dev/null 2>&1; then
-            gh release upload "kiosk-v$V" $FILES --clobber
+            gh release upload "kiosk-v$V" "${FILES[@]}" --clobber
           else
-            gh release create "kiosk-v$V" $FILES --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
+            gh release create "kiosk-v$V" "${FILES[@]} --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
           fi

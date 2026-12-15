@@ -430,3 +430,31 @@ body.along-on { padding-top: 42px; }
 /* 🔄 Оновлення */
 .upd-new { background: #f1f8ff; border: 1px solid #a5d8ff; border-radius: 12px; padding: 10px 14px; margin: 8px 0 12px; }
 .upd-new p { margin: 4px 0; }
+
+/* ---------- візуальний редактор «як у Word» ---------- */
+.rte { border: 1px solid #cfd5e3; border-radius: 10px; background: #fff; margin: 4px 0; }
+.rte:focus-within { border-color: var(--pri); box-shadow: 0 0 0 3px var(--pri-2); }
+.rte-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; background: #f6f8fc; border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; position: sticky; top: 56px; z-index: 5; }
+.rte-b { min-width: 30px; height: 30px; padding: 0 7px; border: 1px solid transparent; background: transparent; border-radius: 6px; font: inherit; font-size: 15px; color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.rte-b:hover { background: #e7ebf5; } .rte-b.on { background: var(--pri-2); border-color: #c5d0fa; color: var(--pri); }
+.rte-sel { width: auto; max-width: 128px; height: 30px; padding: 0 6px; font-size: 14px; border-radius: 6px; background: #fff; }
+.rte-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+.rte-color { flex-direction: column; gap: 0; line-height: 1; } .rte-color i { display: block; width: 18px; height: 4px; border-radius: 2px; margin-top: 2px; }
+.rte-pop { position: relative; display: inline-flex; }
+.rte-menu { display: none; position: absolute; top: 34px; left: 0; z-index: 30; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: var(--sh); grid-template-columns: repeat(5, 22px); gap: 4px; }
+.rte-menu.open { display: grid; }
+.rte-menu button { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(0,0,0,.15); cursor: pointer; padding: 0; font-size: 12px; }
+.rte-table-tools { display: inline-flex; align-items: center; } .rte-table-tools .rte-b { font-size: 12px; }
+.rte-table-tools[hidden] { display: none; }
+.rte-area { position: relative; padding: 10px 14px; outline: none; overflow-wrap: anywhere; line-height: 1.55; }
+.rte-area.empty::before { content: attr(data-ph); color: #a0a8ba; pointer-events: none; position: absolute; }
+.rte-area > :first-child { margin-top: 0; } .rte-area p { margin: 0 0 .5em; }
+.rte-area table { border-collapse: collapse; margin: 8px 0; } .rte-area td, .rte-area th { border: 1px solid #c9d0de; padding: 6px 10px; min-width: 50px; vertical-align: top; }
+.rte-area th { background: #f3f5fa; }
+.rte-area img { max-width: 100%; border-radius: 6px; } .rte-area video { max-width: 100%; max-height: 300px; }
+.rte-area iframe { width: min(100%, 480px); aspect-ratio: 16 / 9; border: 0; border-radius: 8px; display: block; }
+.rte-compact .rte-bar { position: static; } .rte-compact .rte-b { min-width: 28px; height: 28px; font-size: 14px; }
+.rte-compact .rte-area { padding: 8px 12px; }
+.theory blockquote, .rte-area blockquote, .prose blockquote, .step-text blockquote { margin: 8px 0; padding: 8px 14px; background: #fff8e1; border-left: 4px solid #f59f00; border-radius: 6px; }
+.theory h2, .rte-area h2 { font-size: 1.35em; } .theory h3, .rte-area h3 { font-size: 1.18em; } .theory h4, .rte-area h4 { font-size: 1.05em; }
+.md-table th { background: #f3f5fa; }

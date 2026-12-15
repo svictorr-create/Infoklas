@@ -21,8 +21,58 @@ export const put = (p, body) => api(p, { method: 'PUT', body });
 export const del = p => api(p, { method: 'DELETE' });
 
 // ---------- Мінімальний Markdown (безпечний: спершу екранування) ----------
+// ---------- Форматований текст: HTML з візуального редактора (як у Word) або Markdown (старі уроки) ----------
+export const isHtml = s => /^\s*<(p|div|h[1-6]|ul|ol|table|blockquote|span|b|i|u|s|strong|em|img|br|pre|figure|video|iframe|hr|a|font|sub|sup|mark)[\s>\/]/i.test(String(s || ''));
+const SAFE_TAGS = new Set(['P', 'BR', 'DIV', 'SPAN', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'SUB', 'SUP', 'MARK', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'A', 'IMG', 'VIDEO', 'IFRAME', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'HR', 'FONT', 'FIGURE', 'FIGCAPTION']);
+const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'META', 'LINK', 'TITLE', 'HEAD', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'FORM', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'NOSCRIPT', 'TEMPLATE', 'XML']);
+const SAFE_CSS = /^(color|background-color|background|font-size|font-weight|font-style|text-decoration|text-decoration-line|text-align|margin-left|padding-left)$/;
+const safeUrl = (u, media) => { u = String(u || '').trim(); return /^(https?:\/\/|\/(?!\/))/i.test(u) || (!media && /^(#|mailto:)/i.test(u)) ? u : ''; };
+const YT_EMBED = /^https:\/\/www\.youtube(-nocookie)?\.com\/embed\/[\w-]{11}/;
+// Очищення HTML: лише безпечні теги, атрибути й стилі (і для вставлення з Word, і для показу учням)
+export function sanitizeHtml(html, { render = false } = {}) {
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  const walk = node => {
+    for (const el of [...node.childNodes]) {
+      if (el.nodeType === 8) { el.remove(); continue; }
+      if (el.nodeType !== 1) continue;
+      const tag = el.tagName.toUpperCase();
+      if (DROP_TAGS.has(tag) || tag.includes(':')) { el.remove(); continue; }
+      walk(el);
+      if (!SAFE_TAGS.has(tag)) { el.replaceWith(...el.childNodes); continue; }
+      const keep = {};
+      if (tag === 'A') { const h = safeUrl(el.getAttribute('href')); if (h) keep.href = h; }
+      if (tag === 'IMG') { const u = safeUrl(el.getAttribute('src'), true); if (!u) { el.remove(); continue; } keep.src = u; keep.alt = el.getAttribute('alt') || ''; if (el.getAttribute('width')) keep.width = el.getAttribute('width').replace(/\D/g, ''); }
+      if (tag === 'VIDEO') { const u = safeUrl(el.getAttribute('src'), true); if (!u) { el.remove(); continue; } keep.src = u; }
+      if (tag === 'IFRAME') { const u = String(el.getAttribute('src') || ''); if (!YT_EMBED.test(u)) { el.remove(); continue; } keep.src = u; }
+      if (tag === 'TD' || tag === 'TH') { for (const a of ['colspan', 'rowspan']) if (/^\d{1,2}$/.test(el.getAttribute(a) || '')) keep[a] = el.getAttribute(a); }
+      if (tag === 'FONT' && el.getAttribute('color')) keep.style = 'color:' + el.getAttribute('color').replace(/[^#\w(),. ]/g, '');
+      const align = el.getAttribute('align'); if (align && /^(left|right|center|justify)$/i.test(align)) keep.style = (keep.style ? keep.style + ';' : '') + 'text-align:' + align.toLowerCase();
+      const st = el.getAttribute('style');
+      if (st) {
+        const ok = st.split(';').map(d => d.split(':')).filter(([k, v]) => k && v && SAFE_CSS.test(k.trim().toLowerCase()) && !/url\(|expression|javascript|var\(/i.test(v) && !/^(mso|windowtext)/i.test(v.trim()))
+          .map(([k, v]) => `${k.trim().toLowerCase()}:${v.trim()}`).join(';');
+        if (ok) keep.style = (keep.style ? keep.style + ';' : '') + ok;
+      }
+      for (const a of [...el.attributes]) el.removeAttribute(a.name);
+      for (const [k, v] of Object.entries(keep)) el.setAttribute(k, v);
+      if (render) {
+        if (tag === 'A') { el.target = '_blank'; el.rel = 'noopener'; }
+        if (tag === 'IMG') { el.className = 'md-img zoomable'; el.title = 'Натисни, щоб збільшити'; }
+        if (tag === 'VIDEO') { el.className = 'md-video'; el.controls = true; el.preload = 'metadata'; }
+        if (tag === 'TABLE') el.className = 'md-table';
+        if (tag === 'IFRAME') { el.setAttribute('allowfullscreen', ''); el.setAttribute('loading', 'lazy'); const w = document.createElement('span'); w.className = 'md-yt'; el.replaceWith(w); w.append(el); }
+      } else if (tag === 'IFRAME') el.setAttribute('allowfullscreen', '');
+    }
+  };
+  walk(doc.body);
+  return doc.body.innerHTML;
+}
 export function md(src) {
   if (!src) return '';
+  if (isHtml(src)) {
+    // HTML з редактора; медіа кроку (окремі рядки ![підпис](адреса)) — як і раніше
+    return sanitizeHtml(String(src), { render: true }).replace(/!\[([^\]<]*)\]\(([^)\s<]+)\)/g, (m, a, u) => /^(https?:|\/)/.test(u) ? mediaHtml(a, u) : m);
+  }
   const lines = esc(src).split('\n');
   let html = '', list = null, table = null;
   const inline = t => t
@@ -62,7 +112,7 @@ function mediaHtml(alt, url) {
   return `<span class="md-media"><img src="${url}" alt="${alt}" class="md-img zoomable" title="Натисни, щоб збільшити">${cap}</span>`;
 }
 // Текст кроку без медіа й розмітки — для коротких підписів
-export const plainText = t => String(t || '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/[*`#]/g, '').replace(/\s+/g, ' ').trim();
+export const plainText = t => String(t || '').replace(/<(br|\/p|\/div|\/li|\/h\d)[^>]*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/[*`#]/g, '').replace(/\s+/g, ' ').trim();
 
 // ---------- Тости, модальні вікна ----------
 export function toast(msg, kind = 'ok', ms = 3500) {

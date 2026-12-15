@@ -1,5 +1,6 @@
 // Кабінет вчителя
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE } from './core.js';
+import { richEditor } from './rte.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
 let shellFn = null;
@@ -299,7 +300,7 @@ async function coursePage(id) {
     <section class="card">
       <label>Назва курсу<input id="ct" value="${esc(c.title)}"></label>
       <label>Опис (для учнів)<textarea id="cd" rows="2">${esc(c.description)}</textarea></label>
-      <label>Критерії оцінювання (Markdown, бачать учні)<textarea id="ccr" rows="8">${esc(c.criteria)}</textarea></label>
+      <label>Критерії оцінювання (бачать учні)<textarea id="ccr" rows="8">${esc(c.criteria)}</textarea></label>
       <div class="row"><button class="btn primary" id="svc">Зберегти</button><button class="btn" id="cpc" title="Копія з усіма темами, уроками, кроками, конспектами й файлами — основа для індивідуальної програми">📋 Копія для індивідуальної програми</button><button class="btn danger ghost" id="dlc">Видалити курс</button></div>
     </section>
     <div class="page-head"><h2>Розділи та уроки</h2><button class="btn primary" id="addu">+ Розділ (тема)</button></div>
@@ -312,6 +313,7 @@ async function coursePage(id) {
       <ol class="lesson-list">${u.lessons.map(l => `<li><a href="#/lesson-edit/${l.id}">${esc(l.title)}</a> <small class="muted">${l.steps} крок.</small></li>`).join('')}</ol>
       <button class="btn sm primary" data-addl="${u.id}">+ Урок</button>
     </section>`).join('')}`, '#/courses');
+  richEditor($('#ccr', main), { full: true });
   $('#svc', main).onclick = async () => { await put('/courses/' + id, { title: $('#ct').value, description: $('#cd').value, criteria: $('#ccr').value }); toast('Збережено'); };
   $('#cpc', main).onclick = async () => {
     const t = prompt('Назва нової програми (напр. «Інформатика 6 — індивідуальна, Петренко»)', c.title + ' (індивідуальна)'); if (!t) return;
@@ -360,7 +362,7 @@ async function lessonEditor(id) {
         <label class="btn sm">📥 З Word у текст<input type="file" id="nimp" accept=".docx,.txt,.md" hidden></label>
         <label class="btn sm">🖼 Зображення<input type="file" id="nimg" accept="image/*" hidden></label>
         <button class="btn sm ghost" id="nprev">👁 Як бачать учні</button></div>
-      <textarea id="th" rows="12" placeholder="## Основні поняття&#10;…&#10;&#10;Markdown: **жирний**, *курсив*, списки «- », таблиці, зображення ![](адреса). Скриншот можна вставити Ctrl+V.">${esc(l.theory)}</textarea>
+      <textarea id="th" rows="12" placeholder="Пишіть конспект тут: заголовки, списки, таблиці, зображення (скриншот — Ctrl+V)">${esc(l.theory)}</textarea>
       <div id="nprevbox" class="theory notes-preview" hidden></div>
     </section>
     <section class="card">
@@ -436,13 +438,8 @@ async function lessonEditor(id) {
       <button class="btn sm ghost" data-rm title="Видалити крок">✕</button></div></div>`).join('');
     $$('.step-ed').forEach(row => {
       const i = +row.dataset.i;
-      const ta = $('textarea', row);
-      ta.oninput = e => { steps[i].body = e.target.value; };
-      // Ctrl+V зі скриншотом
-      ta.addEventListener('paste', e => {
-        const files = [...(e.clipboardData?.files || [])];
-        if (files.length) { e.preventDefault(); uploadMedia(i, files); }
-      });
+      // текст кроку — візуальний редактор; скриншот Ctrl+V / перетягнутий файл іде в медіа кроку
+      richEditor($('textarea', row), { onInput: v => { steps[i].body = v; }, onFiles: files => uploadMedia(i, files) });
       row.addEventListener('dragover', e => { e.preventDefault(); row.classList.add('drop'); });
       row.addEventListener('dragleave', () => row.classList.remove('drop'));
       row.addEventListener('drop', e => { e.preventDefault(); row.classList.remove('drop'); if (e.dataTransfer.files.length) uploadMedia(i, e.dataTransfer.files); });
@@ -489,7 +486,8 @@ async function lessonEditor(id) {
   $$('[data-delm]').forEach(b => b.onclick = async () => { if (confirm('Видалити матеріал?')) { await del('/materials/' + b.dataset.delm); render(); } });
   // ---- конспект ----
   const th = $('#th');
-  const insertAt = text => { const p = th.selectionStart ?? th.value.length; th.value = th.value.slice(0, p) + text + th.value.slice(p); th.focus(); };
+  const thEd = richEditor(th, { full: true });
+  richEditor($('#hw'));
   $$('[data-nview]').forEach(a => a.onclick = e => { e.preventDefault(); openNotesFile(l.materials.find(m => m.id === +a.dataset.nview)); });
   $('#nffile').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -503,7 +501,7 @@ async function lessonEditor(id) {
   };
   $('#ntpl').onclick = () => {
     if (th.value.trim() && !confirm('Додати шаблон у кінець конспекту?')) return;
-    th.value = (th.value.trim() ? th.value.trim() + '\n\n' : '') + `## Основні поняття\n- **Термін** — пояснення простими словами.\n\n## Як це зробити\n1. …\n2. …\n\n## Приклад\n…\n\n## Запам'ятай\n> Головна думка уроку одним реченням.\n\n## Перевір себе\n- Питання для самоперевірки?`;
+    thEd.append('<h2>Основні поняття</h2><ul><li><b>Термін</b> — пояснення простими словами.</li></ul><h2>Як це зробити</h2><ol><li>…</li><li>…</li></ol><h2>Приклад</h2><p>…</p><h2>Запам\'ятай</h2><blockquote>Головна думка уроку одним реченням.</blockquote><h2>Перевір себе</h2><ul><li>Питання для самоперевірки?</li></ul>');
     th.focus();
   };
   $('#nimp').onchange = async e => {
@@ -511,15 +509,14 @@ async function lessonEditor(id) {
     const fd = new FormData(); fd.append('file', f);
     const r = await api(`/lessons/${id}/import-notes`, { body: fd });
     if (th.value.trim() && !confirm('Конспект уже містить текст. Додати текст з файлу в кінець?')) return;
-    th.value = (th.value.trim() ? th.value.trim() + '\n\n' : '') + r.markdown;
+    thEd.append(r.markdown);
     toast('Текст з файлу додано. Перевірте й збережіть урок.', 'ok', 6000);
   };
-  const upImg = async f => { const fd = new FormData(); fd.append('file', f, f.name || 'зображення.png'); const r = await api('/upload-media', { body: fd }); insertAt(`\n![](${r.url})\n`); };
+  const upImg = f => thEd.insertImageFile(f).catch(e => toast(e.message, 'err'));
   $('#nimg').onchange = e => e.target.files[0] && upImg(e.target.files[0]);
-  th.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { e.preventDefault(); upImg(f); } });
   $('#nprev').onclick = () => {
     const box = $('#nprevbox'); const on = box.hidden;
-    box.hidden = !on; th.hidden = on; $('#nprev').textContent = on ? '✏️ Редагувати' : '👁 Як бачать учні';
+    box.hidden = !on; thEd.el.hidden = on; $('#nprev').textContent = on ? '✏️ Редагувати' : '👁 Як бачать учні';
     if (on) box.innerHTML = md(th.value) || '<p class="muted">Конспект порожній</p>';
   };
 }
@@ -905,7 +902,7 @@ function answerDialog(h, after) {
     ${h.existing.length ? `<p class="muted">Вже є пояснення до цього кроку — можна надіслати одним кліком:</p>${h.existing.map(e => `<div class="ex"><div>${md(e.text)}</div><div class="ex-foot"><small>★ ${(+e.avg).toFixed(1)} (${e.votes})</small><button class="btn sm" data-ex="${e.id}">Надіслати це</button></div></div>`).join('')}` : ''}
     <label>Нове пояснення (його збережено до кроку — побачать й інші учні)<textarea id="ans" rows="4" placeholder="Напр.: Виділи текст, потім знайди вгорі кнопку «Ж»…"></textarea></label>
     <button class="btn primary" id="send">📤 Надіслати</button>`);
-  $('#ans', m.el).focus();
+  richEditor($('#ans', m.el)); $('#ans', m.el).focus();
   $$('[data-ex]', m.el).forEach(b => b.onclick = async () => { await api(`/help/${h.id}/answer`, { body: { explanation_id: +b.dataset.ex } }); m.close(); toast('Надіслано'); after && after(); });
   $('#send', m.el).onclick = async () => {
     const r = await api(`/help/${h.id}/answer`, { body: { text: $('#ans', m.el).value } });
@@ -1129,6 +1126,7 @@ async function homeworkPage() {
       lessons = c.units.flatMap(u => u.lessons);
       $('#hl', m.el).innerHTML = '<option value="">—</option>' + c.units.map(u => `<optgroup label="${esc(u.title)}">${u.lessons.map(l => `<option value="${l.id}">${esc(l.title)}</option>`).join('')}</optgroup>`).join('');
     };
+    richEditor($('#ht', m.el));
     $('#hc', m.el).onchange = loadL; await loadL();
     $('#hl', m.el).onchange = async e => { if (e.target.value && !$('#ht', m.el).value) { const l = await api('/lessons/' + e.target.value); $('#ht', m.el).value = l.homework || ''; } };
     const d = new Date(); d.setDate(d.getDate() + 7); $('#hd', m.el).value = d.toISOString().slice(0, 10);

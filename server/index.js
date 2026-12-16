@@ -1491,7 +1491,7 @@ app.get('/kiosk/install.ps1', (req, res) => {
     .replace('__PWB64__', t?.student_pw ? Buffer.from(t.student_pw, 'utf8').toString('base64') : '')
     .replace('__FOR__', t?.kiosk_for === 'all' ? 'all' : 'student')
     .replace('__STUDENT__', String(t?.student_name || 'uchen').replace(/[^\p{L}\p{Nd}._ -]/gu, ''));
-  res.type('text/plain; charset=utf-8').send('﻿' + tpl.replace(/\r?\n/g, '\r\n')); // BOM — щоб Windows PowerShell 5.1 правильно читав кирилицю
+  res.type('text/plain; charset=utf-8').send('﻿' + tpl.replace(/^\uFEFF+/, '').replace(/\r?\n/g, '\r\n')); // BOM — щоб Windows PowerShell 5.1 правильно читав кирилицю
 });
 app.get('/kiosk/setup.exe', (req, res) => {
   if (!validEnrollToken(req.query.t) && !deviceByKey(String(req.query.key || ''))) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
@@ -1501,7 +1501,9 @@ app.get('/kiosk/setup.exe', (req, res) => {
 app.get('/kiosk/setup-student.ps1', (req, res) => {
   if (!validEnrollToken(req.query.t)) return res.status(403).type('text').send('Ключ встановлення невірний або закінчився');
   if (!SETUP_STUDENT) return res.status(404).type('text').send('Немає kiosk/windows/setup-student.ps1 на сервері');
-  res.type('text/plain; charset=utf-8').sendFile(SETUP_STUDENT);
+  // рівно один BOM і CRLF — інакше Windows PowerShell 5.1 не розпізнає «<#» і читає коментар як код
+  const txt = fs.readFileSync(SETUP_STUDENT, 'utf8').replace(/^\uFEFF+/, '').replace(/\r?\n/g, '\r\n');
+  res.type('text/plain; charset=utf-8').send('\uFEFF' + txt);
 });
 // ======================================================================
 // 🔄 Оновлення: сервер — з GitHub однією кнопкою; кіоски — з сервера (служба оновлення на кожному ПК)

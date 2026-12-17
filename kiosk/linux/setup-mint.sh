@@ -76,7 +76,7 @@ KIOSK_BIN="$(command -v infoklas-kiosk || echo /opt/InfoKlas\ Kiosk/infoklas-kio
 if [ "$FOR" = student ]; then
   echo "== 2. Обліковий запис учня: $STUDENT"
   if ! id "$STUDENT" >/dev/null 2>&1; then
-    adduser --disabled-password --gecos "Учень" "$STUDENT"
+    adduser --disabled-password --gecos "$STUDENT" "$STUDENT"
     echo "   Задайте пароль для $STUDENT (знатиме лише вчитель; з --autologin його вводити не треба):"
     passwd "$STUDENT"
   fi

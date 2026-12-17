@@ -197,10 +197,12 @@ if ($For -eq "student") {
     }
   }
   if (-not $exists) {
-    New-LocalUser -Name $Student -Password $pw -FullName "Учень" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
+    New-LocalUser -Name $Student -Password $pw -FullName $Student -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
     Write-Host "   створено обліковий запис '$Student'"
   } else {
     Set-LocalUser -Name $Student -Password $pw
+    # раніше запис створювався з повним іменем «Учень» — на екрані входу показуємо справжню назву
+    if ((Get-LocalUser -Name $Student).FullName -eq "Учень") { Set-LocalUser -Name $Student -FullName $Student }
     Write-Host "   обліковий запис '$Student' уже був — пароль оновлено"
   }
   Add-LocalGroupMember -Group $usersGroup -Member $Student -ErrorAction SilentlyContinue

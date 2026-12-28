@@ -1,0 +1,15 @@
+name: tmp-procs
+on: { push: { branches: ['claude/procs-check'] } }
+jobs:
+  t:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $PSVersionTable.PSVersion.ToString()
+          $ProgressPreference="SilentlyContinue"
+          Invoke-WebRequest -UseBasicParsing https://github.com/svictorr-create/Infoklas/releases/download/kiosk-v1.6.1/InfoKlas.Kiosk.Setup.1.6.1.exe -OutFile k.exe
+          $env:KEXE="$PWD\k.exe"
+          foreach($c in "fresh","old","api403","offline"){ powershell -NoProfile -ExecutionPolicy Bypass -File t\menu.ps1 $PWD $c "$env:TEMP\mw" }

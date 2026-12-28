@@ -1,4 +1,4 @@
-import { state, api, $, $$, esc, route, render, toast, beep, systemNotify, pcNumber, pcHostname, fmtDate } from './core.js';
+import { state, api, $, $$, esc, route, render, toast, beep, systemNotify, pcNumber, pcHostname, fmtDate, hasUnsaved } from './core.js';
 import { registerStudent, onStudentSocket } from './student.js';
 import { registerTeacher, onTeacherSocket } from './teacher.js';
 
@@ -181,5 +181,9 @@ async function boot() {
   render();
 }
 
-window.addEventListener('hashchange', () => { if (state.user) render(); else if (location.hash !== '#/login') loginPage(); });
+window.addEventListener('hashchange', e => {
+  if (state.user && hasUnsaved() && !confirm('Є незбережені зміни. Вийти без збереження?')) { history.replaceState(null, '', e.oldURL); return; }
+  if (state.user) render();
+  else if (location.hash !== '#/login') loginPage();
+});
 boot();

@@ -46,6 +46,7 @@ if (cmd === 'show') {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(DB_FILE);
     db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(U.hashPw(pw), t.id);
+    try { db.prepare('UPDATE users SET tok_ver=tok_ver+1 WHERE id=?').run(t.id); } catch { /* база старішої версії — колонки ще немає */ }
     db.close();
   }
   U.saveTeacherPw(DATA_DIR, pw);

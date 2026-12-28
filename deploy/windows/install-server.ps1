@@ -19,7 +19,8 @@
 
   Встановлення:
    1. встановлює Node.js LTS і NSSM (через winget), якщо їх немає;
-   2. зупиняє службу, робить резервну копію бази, копіює систему в C:\InfoKlas і встановлює залежності;
+   2. готує нову версію поруч зі старою, зупиняє службу, робить резервну копію бази й замінює файли в C:\InfoKlas;
+      якщо нова версія не запускається — повертає попередню;
    3. пароль вчителя: якщо його ще немає — просить задати, якщо є — показує;
    4. реєструє службу Windows "InfoKlas" — сервер стартує сам при ввімкненні ПК, навіть без входу в систему;
    5. відкриває порт у брандмауері для локальної мережі школи і показує адреси для кіосків.
@@ -124,6 +125,29 @@ function Ensure-TeacherPassword {
 }
 
 # ---------- Встановлення / перевстановлення ----------
+# Файли програми в $InstallDir (дані — окремо, у data)
+$AppItems = "server", "public", "kiosk", "node_modules", "package.json", "package-lock.json", "installed.json"
+# Перейменування теки; антивірус інколи ненадовго тримає щойно створені файли
+function Move-Retry([string]$from, [string]$to) {
+  for ($i = 1; ; $i++) { try { Move-Item -Force -LiteralPath $from -Destination $to -ErrorAction Stop; return } catch { if ($i -ge 8) { throw }; Start-Sleep 1 } }
+}
+# Повернути попередню версію з .old (також якщо минуле оновлення обірвалося, напр. вимкнули ПК)
+function Restore-Unfinished([string]$prev) {
+  if (Test-Path "$prev\server") {
+    # server — останнім: поки він у .old, відновлення ще не завершене і його можна повторити
+    foreach ($item in $AppItems[($AppItems.Count - 1)..0]) {
+      if (-not (Test-Path "$prev\$item")) { continue }
+      if (Test-Path "$InstallDir\$item") { Remove-Item -Recurse -Force "$InstallDir\$item" }
+      Move-Retry "$prev\$item" "$InstallDir\$item"
+    }
+  }
+  if (Test-Path $prev) { Remove-Item -Recurse -Force $prev }
+}
+function Wait-Server {
+  for ($i = 0; $i -lt 15; $i++) { Start-Sleep 2; try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://localhost:$Port/"; return $true } catch {} }
+  return $false
+}
+
 function Install-Server {
   Write-Host "== 1. Node.js і NSSM" -ForegroundColor Cyan
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -132,60 +156,89 @@ function Install-Server {
     Refresh-Path
   }
   $nodeVer = [version]((node -v).TrimStart('v'))
-  if ($nodeVer -lt [version]"22.5.0") { Write-Host "Потрібен Node.js 22.5+ (зараз $nodeVer). Оновіть: winget upgrade OpenJS.NodeJS.LTS" -ForegroundColor Red; exit 1 }
+  if ($nodeVer -lt [version]"22.5.0") { throw "Потрібен Node.js 22.5+ (зараз $nodeVer). Оновіть його на ПК-сервері: winget upgrade OpenJS.NodeJS.LTS. Сервер не змінено." }
   if (-not (Get-Command nssm -ErrorAction SilentlyContinue)) {
     winget install --id NSSM.NSSM -e --accept-source-agreements --accept-package-agreements
     if ($LASTEXITCODE -eq 0) { Set-Mark "NssmInstalledByInfoKlas" }
     Refresh-Path
   }
 
+  # Нову версію повністю готуємо поруч (разом із залежностями), поки старий сервер працює.
+  # Якщо щось не вдалося — далі не йдемо, і старий сервер навіть не зупиняється.
   Set-Mark "InstallDir" $InstallDir
-  Write-Host "== 2. Копіювання в $InstallDir" -ForegroundColor Cyan
-  if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { nssm stop InfoKlas | Out-Null; Start-Sleep 2 }
+  Write-Host "== 2. Підготовка нової версії" -ForegroundColor Cyan
+  $stage = Join-Path $InstallDir ".new"; $prev = Join-Path $InstallDir ".old"
   New-Item -ItemType Directory -Force -Path $InstallDir, "$InstallDir\data", "$InstallDir\logs" | Out-Null
-  $db = "$InstallDir\data\school.db"
-  if (Test-Path $db) {
-    $bk = "$InstallDir\data\backup"
-    New-Item -ItemType Directory -Force -Path $bk | Out-Null
-    $stamp = Get-Date -Format "yyyy-MM-dd_HH-mm"
-    foreach ($f in "school.db", "school.db-wal", "school.db-shm") { if (Test-Path "$InstallDir\data\$f") { Copy-Item -Force "$InstallDir\data\$f" "$bk\$stamp-$f" } }
-    # зберігаємо 10 останніх копій
-    Get-ChildItem $bk -Filter "*-school.db" | Sort-Object Name -Descending | Select-Object -Skip 10 | ForEach-Object { Remove-Item -Force $_.FullName, ($_.FullName + "-wal"), ($_.FullName + "-shm") -ErrorAction SilentlyContinue }
-    Write-Host "   Резервна копія бази: $bk\$stamp-school.db"
-  }
+  Restore-Unfinished $prev
+  if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+  New-Item -ItemType Directory -Force -Path $stage, "$stage\kiosk" | Out-Null
+  foreach ($item in "server", "public", "package.json", "package-lock.json") { Copy-Item -Recurse -Force (Join-Path $Src $item) $stage }
   # installed.json (яку версію з GitHub встановлено) запише Update-FromGitHub; встановлення з теки — версія невідома
-  Remove-Item -Force (Join-Path $InstallDir "installed.json") -ErrorAction SilentlyContinue
-  foreach ($item in "server", "public", "package.json", "package-lock.json") { Copy-Item -Recurse -Force (Join-Path $Src $item) $InstallDir }
-  if (Test-Path (Join-Path $Src "installed.json")) { Copy-Item -Force (Join-Path $Src "installed.json") $InstallDir }   # InfoKlas-Setup.exe знає свою версію
-  New-Item -ItemType Directory -Force -Path "$InstallDir\kiosk" | Out-Null
-  Copy-Item -Recurse -Force (Join-Path $Src "kiosk\windows") "$InstallDir\kiosk"   # скрипт підготовки учнівських ПК (роздає сервер)
-  Push-Location $InstallDir
-  npm ci --omit=dev
-  Pop-Location
+  if (Test-Path (Join-Path $Src "installed.json")) { Copy-Item -Force (Join-Path $Src "installed.json") $stage }   # InfoKlas-Setup.exe знає свою версію
+  Copy-Item -Recurse -Force (Join-Path $Src "kiosk\windows") "$stage\kiosk"   # скрипт підготовки учнівських ПК (роздає сервер)
+  Push-Location $stage
+  try { npm ci --omit=dev; $npmCode = $LASTEXITCODE } finally { Pop-Location }
+  if ($npmCode -ne 0 -or -not (Test-Path "$stage\node_modules\express")) {
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    throw "Не вдалося завантажити залежності (npm, код $npmCode). Перевірте інтернет і повторіть. Попередню версію не змінено."
+  }
 
-  Ensure-TeacherPassword
+  Write-Host "== 3. Заміна версії в $InstallDir" -ForegroundColor Cyan
+  if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { nssm stop InfoKlas | Out-Null; Start-Sleep 2 }
+  try {
+    $db = "$InstallDir\data\school.db"
+    if (Test-Path $db) {
+      $bk = "$InstallDir\data\backup"
+      New-Item -ItemType Directory -Force -Path $bk | Out-Null
+      $stamp = Get-Date -Format "yyyy-MM-dd_HH-mm"
+      foreach ($f in "school.db", "school.db-wal", "school.db-shm") { if (Test-Path "$InstallDir\data\$f") { Copy-Item -Force "$InstallDir\data\$f" "$bk\$stamp-$f" } }
+      # зберігаємо 10 останніх копій
+      Get-ChildItem $bk -Filter "*-school.db" | Sort-Object Name -Descending | Select-Object -Skip 10 | ForEach-Object { Remove-Item -Force $_.FullName, ($_.FullName + "-wal"), ($_.FullName + "-shm") -ErrorAction SilentlyContinue }
+      Write-Host "   Резервна копія бази: $bk\$stamp-school.db"
+    }
+    New-Item -ItemType Directory -Force -Path $prev | Out-Null
+    foreach ($item in $AppItems) { if (Test-Path "$InstallDir\$item") { Move-Retry "$InstallDir\$item" "$prev\$item" } }
+    foreach ($item in $AppItems) { if (Test-Path "$stage\$item") { Move-Retry "$stage\$item" "$InstallDir\$item" } }
 
-  Write-Host "== 3. Служба Windows 'InfoKlas'" -ForegroundColor Cyan
-  $node = (Get-Command node).Source
-  if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { nssm stop InfoKlas | Out-Null; nssm remove InfoKlas confirm | Out-Null }
-  nssm install InfoKlas $node "--disable-warning=ExperimentalWarning" "server\index.js" | Out-Null
-  nssm set InfoKlas AppDirectory $InstallDir | Out-Null
-  nssm set InfoKlas AppEnvironmentExtra "PORT=$Port" "DATA_DIR=$InstallDir\data" | Out-Null
-  nssm set InfoKlas AppStdout "$InstallDir\logs\server.log" | Out-Null
-  nssm set InfoKlas AppStderr "$InstallDir\logs\server.log" | Out-Null
-  nssm set InfoKlas Start SERVICE_AUTO_START | Out-Null
-  nssm set InfoKlas AppExit Default Restart | Out-Null
-  nssm start InfoKlas | Out-Null
+    Ensure-TeacherPassword
 
-  Write-Host "== 4. Брандмауер (лише приватні адреси шкільної мережі)" -ForegroundColor Cyan
+    Write-Host "== 4. Служба Windows 'InfoKlas'" -ForegroundColor Cyan
+    $node = (Get-Command node).Source
+    if (Get-Service InfoKlas -ErrorAction SilentlyContinue) { nssm stop InfoKlas | Out-Null; nssm remove InfoKlas confirm | Out-Null }
+    nssm install InfoKlas $node "--disable-warning=ExperimentalWarning" "server\index.js" | Out-Null
+    nssm set InfoKlas AppDirectory $InstallDir | Out-Null
+    nssm set InfoKlas AppEnvironmentExtra "PORT=$Port" "DATA_DIR=$InstallDir\data" | Out-Null
+    nssm set InfoKlas AppStdout "$InstallDir\logs\server.log" | Out-Null
+    nssm set InfoKlas AppStderr "$InstallDir\logs\server.log" | Out-Null
+    nssm set InfoKlas Start SERVICE_AUTO_START | Out-Null
+    nssm set InfoKlas AppExit Default Restart | Out-Null
+    nssm start InfoKlas | Out-Null
+    if (-not (Wait-Server)) { throw "нова версія не запустилася (журнал: $InstallDir\logs\server.log)" }
+    Write-Host "   Сервер відповідає на http://localhost:$Port" -ForegroundColor Green
+  } catch {
+    $why = $_.Exception.Message
+    if (-not (Test-Path "$prev\server")) { throw "Встановлення не завершено: $why" }   # перше встановлення — повертати нічого
+    Write-Host "   $why" -ForegroundColor Red
+    Write-Host "   Повертаю попередню версію..." -ForegroundColor Yellow
+    nssm stop InfoKlas 2>$null | Out-Null; Start-Sleep 2
+    Restore-Unfinished $prev
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    nssm start InfoKlas 2>$null | Out-Null
+    $back = if (Wait-Server) { "Повернуто попередню версію, сервер працює." } else { "Попередню версію повернуто, але сервер не відповідає." }
+    throw "Оновлення не вдалося: $why. $back"
+  }
+  # спершу перейменовуємо: недовидалена .old не повинна здатися незавершеним оновленням
+  $trash = Join-Path $InstallDir ".trash"
+  Remove-Item -Recurse -Force $trash -ErrorAction SilentlyContinue
+  Move-Retry $prev $trash
+  Remove-Item -Recurse -Force $trash, $stage -ErrorAction SilentlyContinue
+
+  Write-Host "== 5. Брандмауер (лише приватні адреси шкільної мережі)" -ForegroundColor Cyan
   Get-NetFirewallRule -DisplayName "InfoKlas" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   # Profile Any: шкільна мережа часто має тип «Загальнодоступна» — тоді правило лише для Private/Domain не діє.
   # RemoteAddress — усі приватні діапазони (класи, Wi-Fi для телефонів можуть бути в різних підмережах); з інтернету порт закритий.
   New-NetFirewallRule -DisplayName "InfoKlas" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Any -RemoteAddress 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null
 
-  Start-Sleep 3
-  try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 "http://localhost:$Port/"; Write-Host "   Сервер відповідає на http://localhost:$Port" -ForegroundColor Green }
-  catch { Write-Host "   УВАГА: сервер не відповідає. Журнал: $InstallDir\logs\server.log" -ForegroundColor Red }
   $ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } | Select-Object -ExpandProperty IPAddress
   $ver = Get-Ver
   Write-Host ""
@@ -194,6 +247,7 @@ function Install-Server {
   foreach ($ip in $ips) { Write-Host "  Учні / кіоски в класі: http://${ip}:$Port" }
   Write-Host "  Дані: $InstallDir\data   Резервні копії: $InstallDir\data\backup   Журнал: $InstallDir\logs\server.log"
   Write-Host "Порада: у налаштуваннях роутера закріпіть за цим ПК постійну IP-адресу."
+  $global:InfoKlasUpdateOk = $true   # для кнопки «Оновити» (див. startServerUpdate у server\index.js)
 }
 
 # ---------- Оновлення з GitHub ----------
@@ -208,7 +262,10 @@ function Update-FromGitHub {
   try { $c = Invoke-RestMethod -UseBasicParsing -Headers @{ "User-Agent" = "InfoKlas" } "https://api.github.com/repos/svictorr-create/Infoklas/commits/main"; $sha = $c.sha; $date = $c.commit.committer.date } catch {}
   $url = if ($sha) { "https://codeload.github.com/svictorr-create/Infoklas/zip/$sha" } else { $RepoZip }
   try { Invoke-WebRequest -UseBasicParsing $url -OutFile $zip }
-  catch { Write-Host "Не вдалося завантажити: $($_.Exception.Message)" -ForegroundColor Red; return }
+  catch {
+    $global:InfoKlasUpdateError = "Не вдалося завантажити нову версію: $($_.Exception.Message). Працює попередня версія."
+    Write-Host $global:InfoKlasUpdateError -ForegroundColor Red; return
+  }
   Expand-Archive -Force $zip $tmp
   $new = Get-ChildItem $tmp -Directory | Select-Object -First 1
   Get-ChildItem -Recurse -LiteralPath $new.FullName | Unblock-File
@@ -468,7 +525,9 @@ function Restore-Data([string]$src, [bool]$ask) {
 
     # 3. Замінити дані (тека backup залишається)
     Write-Host "== 3. Відновлення даних" -ForegroundColor Cyan
-    Get-ChildItem -LiteralPath $data -Force | Where-Object { $_.Name -ne "backup" } | Remove-Item -Recurse -Force
+    # Лише файл бази (напр. щоденна копія з backup\auto): файли уроків і робіт та пароль лишаємо на місці
+    $dbOnly = -not $item.PSIsContainer -and $item.Name -ieq "school.db"
+    Get-ChildItem -LiteralPath $data -Force | Where-Object { if ($dbOnly) { $_.Name -like "school.db*" } else { $_.Name -ne "backup" } } | Remove-Item -Recurse -Force
     Get-ChildItem -LiteralPath $dataSrc -Force | Where-Object { $_.Name -ne "backup" } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $data -Recurse -Force }
     if (-not (Test-Path (Join-Path $data "school.db"))) { throw "school.db не скопійовано" }
     Write-Host "   Дані скопійовано в $data" -ForegroundColor Green

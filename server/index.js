@@ -9,6 +9,8 @@ const { Server } = require('socket.io');
 
 const { all, get, run, tx, setting, setSetting, DATA_DIR, newPin } = require('./db');
 const U = require('./util');
+const Sec = require('./security');
+const Backup = require('./backup');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
 const Names = require('./names');
@@ -26,9 +28,16 @@ const PORT = process.env.PORT || 3000;
 const UPLOADS = path.join(DATA_DIR, 'uploads');
 
 const app = express();
-app.set('trust proxy', true);
+// Адресі з X-Forwarded-For віримо лише від проксі на цьому ж ПК (Caddy, nginx, cloudflared); інший проксі — TRUST_PROXY=його адреса
+app.set('trust proxy', (process.env.TRUST_PROXY || 'loopback').split(',').map(s => s.trim()));
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 5e6 });
+// Помилка в одному запиті не повинна зупиняти сервер посеред уроку: записуємо в журнал і працюємо далі
+process.on('uncaughtException', e => {
+  console.error('Неперехоплена помилка:', e);
+  if (e.syscall === 'listen') process.exit(1);   // порт зайнятий — працювати не можемо
+});
+process.on('unhandledRejection', e => console.error('Неперехоплена помилка:', e));
 
 app.use(express.json({ limit: '20mb' }));
 const upload = multer({
@@ -48,11 +57,12 @@ function auth(req, res, next) {
   const tok = U.parseCookies(req.headers.cookie).tok || (req.headers.authorization || '').replace('Bearer ', '');
   const p = U.verifyToken(tok);
   if (!p) return res.status(401).json({ error: 'Потрібно увійти' });
-  const user = get('SELECT id, role, name, login, class_id, active, pc_logout_at FROM users WHERE id=?', p.uid);
+  const user = get('SELECT id, role, name, login, class_id, active, pc_logout_at, tok_ver FROM users WHERE id=?', p.uid);
   if (!user || !user.active) return res.status(401).json({ error: 'Обліковий запис вимкнено' });
+  if ((p.v || 0) !== user.tok_ver) return res.status(401).json({ error: 'Пароль змінено — увійди знову' });
   // вчитель завершив урок і закрив сесії учнів на ПК класу — вхід з класу, зроблений до цього, не діє (вдома — діє)
   if (p.pc && user.pc_logout_at && (p.iat || 0) <= user.pc_logout_at) return res.status(401).json({ error: 'Урок завершено — увійди знову' });
-  delete user.pc_logout_at;
+  delete user.pc_logout_at; delete user.tok_ver;
   req.user = user;
   req.pc = p.pc || null;          // номер комп'ютера в класі (якщо вхід з класу)
   req.client = p.client || 'web';
@@ -63,15 +73,37 @@ const h = fn => (req, res) => { try { const r = fn(req, res); if (r !== undefine
 const ha = fn => async (req, res) => { try { const r = await fn(req, res); if (r !== undefined) res.json(r); } catch (e) { if (!e.status) console.error(e); res.status(e.status || 400).json({ error: e.message }); } };
 const bad = msg => { throw new Error(msg); };
 
+// Невдалі спроби входу: 5 вільних, далі пауза 1, 2, 4, 5, 5… хв для цього логіна з цієї адреси
+const loginLimit = new Sec.Limiter({ free: 5, firstMs: 60000, maxMs: 5 * 60000, forgetMs: 2 * 3600000 });
+const loginKey = (req, login) => String(login || '').trim().toLowerCase().slice(0, 64) + '|' + Sec.cleanIp(req.ip);
+function tooMany(limiter, key) {
+  const ms = limiter.wait(key); if (!ms) return;
+  const s = Math.ceil(ms / 1000);
+  throw Object.assign(new Error(`Забагато невдалих спроб. Зачекай ${s > 90 ? Math.ceil(s / 60) + ' хв' : s + ' с'} або поклич вчителя.`), { status: 429 });
+}
+// «Вхід з ПК класу» — лише зі шкільної мережі або з адреси, з якої працюють кіоски (якщо сервер поза школою).
+// Інакше учень удома міг би назвати номер ПК і отримати присутність на уроці.
+const inSchool = req => Sec.isLocalIp(req.ip) || !!get('SELECT 1 FROM devices WHERE ip=?', Sec.cleanIp(req.ip));
+const classPc = (req, pc) => { const n = parseInt(pc, 10); return n >= 1 && n <= 99 && inSchool(req) ? n : null; };
+const setTok = (req, res, tok) => res.setHeader('Set-Cookie', `tok=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${3600 * 24 * 30}${req.secure ? '; Secure' : ''}`);
+// Пароль змінено: усі попередні входи цього користувача перестають діяти
+function dropLogins(userId) {
+  run('UPDATE users SET tok_ver=tok_ver+1 WHERE id=?', userId);
+  io.in('user:' + userId).disconnectSockets(true);
+}
+
 app.post('/api/login', h((req, res) => {
-  const { login, password, pc, client, host } = req.body;
+  const { login, password, pc, client, host } = req.body || {};
+  const lk = loginKey(req, login); tooMany(loginLimit, lk);
   const u = get('SELECT * FROM users WHERE login=? COLLATE NOCASE', String(login || '').trim());
   if (!u || !u.active || !U.verifyPw(String(password || '').trim(), u.pw_hash)) {
+    if (loginLimit.fail(lk) === loginLimit.free && u) notifyTeachers(`⚠️ ${loginLimit.free} невдалих спроб входу: ${u.name} (${u.login})`, null);
     res.status(401).json({ error: 'Невірний логін або пароль' }); return;
   }
-  const pcNo = pc ? parseInt(pc, 10) || null : null;
-  const tok = U.signToken({ uid: u.id, pc: pcNo, client: client || 'web' }, u.role === 'teacher' ? 3600 * 24 * 14 : 3600 * 24 * 30);
-  res.setHeader('Set-Cookie', `tok=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${3600 * 24 * 30}${req.secure ? '; Secure' : ''}`);
+  loginLimit.ok(lk);
+  const pcNo = classPc(req, pc);
+  const tok = U.signToken({ uid: u.id, v: u.tok_ver, pc: pcNo, client: client || 'web' }, u.role === 'teacher' ? 3600 * 24 * 14 : 3600 * 24 * 30);
+  setTok(req, res, tok);
   const sess = u.role === 'student' ? activeSession(u.class_id) : null;
   const place = pcNo ? 'class' : 'home';
   run('INSERT INTO login_log(user_id,ip,computer_no,client,place,host) VALUES(?,?,?,?,?,?)', u.id, req.ip, pcNo, client || 'web', place, String(host || '').slice(0, 64) || null);
@@ -81,20 +113,21 @@ app.post('/api/login', h((req, res) => {
 }));
 // ---------- Вхід у класі за PIN-кодами: «скільки вас за ПК» + PIN кожного ----------
 // Працює лише на класному ПК (відомий номер) і лише під час уроку: PIN шукається серед учнів класу, що зараз на уроці.
-const pinFails = new Map(); // ПК/IP -> { n, until }
-const pinKey = (req, pc) => 'pc' + (pc || '?') + '|' + req.ip;
+// Невдалі PIN рахуються двічі: для цього ПК (5 спроб) і для адреси загалом — щоб зміна номера ПК у запиті не обходила обмеження
+const pinPcLimit = new Sec.Limiter({ free: 5, firstMs: 60000, maxMs: 5 * 60000, forgetMs: 10 * 60000 });
+const pinIpLimit = new Sec.Limiter({ free: 25, firstMs: 60000, maxMs: 10 * 60000, forgetMs: 30 * 60000 });
 const pinSession = () => get("SELECT s.*, c.name class_name, l.title lesson_title FROM sessions s JOIN classes c ON c.id=s.class_id LEFT JOIN lessons l ON l.id=s.lesson_id WHERE s.status='active' ORDER BY s.id DESC LIMIT 1");
 app.get('/api/pin-login', h(req => {
   const s = pinSession();
   return s ? { active: true, class_name: s.class_name, lesson_title: s.lesson_title || '', max: 4 } : { active: false };
 }));
 app.post('/api/pin-login', h((req, res) => {
-  const pcNo = parseInt(req.body.pc, 10) || null;
+  const pcNo = classPc(req, req.body?.pc);
   if (!pcNo) bad('Вхід за PIN-кодом — лише на комп\'ютерах класу. Увійди логіном і паролем.');
   const s = pinSession();
   if (!s) bad('Урок ще не почався — PIN-коди діють лише під час уроку. Увійди логіном і паролем.');
-  const key = pinKey(req, pcNo), f = pinFails.get(key);
-  if (f && f.until > Date.now()) bad(`Забагато невдалих спроб. Зачекай ${Math.ceil((f.until - Date.now()) / 1000)} с або поклич вчителя.`);
+  const ipKey = Sec.cleanIp(req.ip), key = pcNo + '|' + ipKey;
+  tooMany(pinPcLimit, key); tooMany(pinIpLimit, ipKey);
   const pins = (Array.isArray(req.body.pins) ? req.body.pins : []).map(p => String(p || '').trim());
   if (!pins.length || pins.length > 4) bad('Вкажи, скільки вас за комп\'ютером (1–4)');
   const empty = pins.findIndex(p => !/^\d{4}$/.test(p));
@@ -103,12 +136,11 @@ app.post('/api/pin-login', h((req, res) => {
   const users = pins.map(p => get("SELECT * FROM users WHERE role='student' AND active=1 AND class_id=? AND pin=?", s.class_id, p));
   const wrong = users.map((u, i) => u ? null : i + 1).filter(Boolean);
   if (wrong.length) {
-    const n = (f && Date.now() - f.at < 120000 ? f.n : 0) + 1;
-    pinFails.set(key, { n, at: Date.now(), until: n >= 5 ? Date.now() + 60000 : 0 });
-    if (n === 5) notifyTeachers(`⚠️ ПК ${pcNo}: 5 невдалих спроб входу за PIN-кодом`, `#/live/${s.id}`);
+    const n = pinPcLimit.fail(key); pinIpLimit.fail(ipKey, wrong.length);
+    if (n === pinPcLimit.free) notifyTeachers(`⚠️ ПК ${pcNo}: 5 невдалих спроб входу за PIN-кодом`, `#/live/${s.id}`);
     bad(`Невірний PIN: ${wrong.map(i => 'учень ' + i).join(', ')}. Перевір і спробуй ще раз.`);
   }
-  pinFails.delete(key);
+  pinPcLimit.ok(key);
   // Хто сидів за цим ПК, але не ввійшов зараз, — пересів (знімаємо з ПК)
   const ids = users.map(u => u.id);
   run(`DELETE FROM seating WHERE session_id=? AND computer_no=? AND student_id NOT IN (${ids.join(',')})`, s.id, pcNo);
@@ -122,18 +154,24 @@ app.post('/api/pin-login', h((req, res) => {
   const first = users[0];
   run("UPDATE seating SET role=CASE WHEN student_id=? THEN 'driver' ELSE 'navigator' END, was_driver=CASE WHEN student_id=? THEN 1 ELSE was_driver END WHERE session_id=? AND computer_no=?", first.id, first.id, s.id, pcNo);
   io.to('teacher').emit('live:changed', { session_id: s.id });
-  const tok = U.signToken({ uid: first.id, pc: pcNo, client }, 3600 * 24 * 30);
-  res.setHeader('Set-Cookie', `tok=${tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${3600 * 24 * 30}${req.secure ? '; Secure' : ''}`);
+  const tok = U.signToken({ uid: first.id, v: first.tok_ver, pc: pcNo, client }, 3600 * 24 * 30);
+  setTok(req, res, tok);
   return { ok: true, names: users.map(u => u.name), user: { id: first.id, role: 'student', name: first.name } };
 }));
 app.post('/api/logout', (req, res) => { res.setHeader('Set-Cookie', 'tok=; Path=/; Max-Age=0'); res.json({ ok: true }); });
 app.get('/api/me', auth, h(req => ({ user: req.user, pc: req.pc, client: req.client, pcName: req.pc ? get('SELECT name FROM devices WHERE computer_no=?', req.pc)?.name || null : null })));
-app.post('/api/me/password', auth, teacher, h(req => {
+app.post('/api/me/password', auth, teacher, h((req, res) => {
   const { old, password } = req.body;
+  const lk = 'pw|' + req.user.id; tooMany(loginLimit, lk);
   const u = get('SELECT pw_hash FROM users WHERE id=?', req.user.id);
-  if (!U.verifyPw(old, u.pw_hash)) bad('Старий пароль невірний');
+  if (!U.verifyPw(old, u.pw_hash)) { loginLimit.fail(lk); bad('Старий пароль невірний'); }
+  loginLimit.ok(lk);
   if (!password || password.length < 6) bad('Пароль має бути не коротший за 6 символів');
   run('UPDATE users SET pw_hash=? WHERE id=?', U.hashPw(password), req.user.id);
+  // інші пристрої мають увійти з новим паролем; цей лишається в системі
+  dropLogins(req.user.id);
+  const v = get('SELECT tok_ver FROM users WHERE id=?', req.user.id).tok_ver;
+  setTok(req, res, U.signToken({ uid: req.user.id, v, pc: req.pc, client: req.client }, 3600 * 24 * 14));
   U.saveTeacherPw(DATA_DIR, password); // скрипт встановлення сервера покаже його, якщо вчитель забуде
   return { ok: true };
 }));
@@ -327,6 +365,7 @@ app.put('/api/students/:id', auth, teacher, h(req => {
 app.post('/api/students/:id/reset', auth, teacher, h(req => {
   const pw = U.genPassword();
   run("UPDATE users SET pw_hash=?, pw_plain=? WHERE id=? AND role='student'", U.hashPw(pw), pw, req.params.id);
+  dropLogins(+req.params.id);
   return { password: pw };
 }));
 app.post('/api/students/:id/pin', auth, teacher, h(req => {
@@ -690,7 +729,9 @@ app.post('/api/sessions', auth, teacher, h(req => {
   if (!(computers >= 1 && computers <= 60)) bad("Вкажіть, скільки комп'ютерів працює на цьому уроці (1–60)");
   setSetting('computers', computers); // запам'ятовуємо як підказку для наступного разу
   // Комп'ютерний клас один — завершуємо інші активні заняття
-  for (const s of all("SELECT id FROM sessions WHERE status='active'")) endSession(s.id);
+  // (кіоски при цьому не закриваємо — вони потрібні вже для нового уроку)
+  clearTimeout(kioskCloseTimer);
+  for (const s of all("SELECT id FROM sessions WHERE status='active'")) endSession(s.id, false, true);
   const id = run("INSERT INTO sessions(class_id,lesson_id,date,status,mode,computers) VALUES(?,?,?,'active','work',?)", class_id, lesson_id, U.today(), computers).lastInsertRowid;
   const lesson = get('SELECT title FROM lessons WHERE id=?', lesson_id);
   io.to('class:' + class_id).emit('session', { id, lesson_id, mode: 'work', title: lesson?.title });
@@ -703,26 +744,32 @@ app.post('/api/sessions', auth, teacher, h(req => {
   }
   return { id };
 }));
-function endSession(id, closeSessions = false) {
-  const s = get('SELECT * FROM sessions WHERE id=?', id); if (!s) return;
-  if (closeSessions && s.status === 'active') {
+let kioskCloseTimer = null;
+function endSession(id, closeSessions = false, nextStarts = false) {
+  const s = get('SELECT * FROM sessions WHERE id=?', id); if (!s || s.status !== 'active') return;
+  if (closeSessions) {
     // Учні на ПК класу зберігають роботу (файли з робочої папки) і виходять; прогрес кроків уже на сервері.
     io.to('class:' + s.class_id).emit('lesson:end', { session_id: s.id, close: true });
     // Сесії, відкриті з ПК класу, перестають діяти (через 10 с — щоб учні встигли надіслати файли)
-    setTimeout(() => run("UPDATE users SET pc_logout_at=? WHERE role='student' AND class_id=?", Math.floor(Date.now() / 1000), s.class_id), 10000);
+    // Час — момент завершення уроку: хто за ці 10 с уже ввійшов на наступний урок, лишається в системі
+    const endedAt = Math.floor(Date.now() / 1000);
+    setTimeout(() => run("UPDATE users SET pc_logout_at=? WHERE role='student' AND class_id=?", endedAt, s.class_id), 10000);
   }
-  if (s.status === 'active') run("UPDATE sessions SET status='done', mode='work', ended_at=CURRENT_TIMESTAMP WHERE id=?", id);
+  run("UPDATE sessions SET status='done', mode='work', ended_at=CURRENT_TIMESTAMP WHERE id=?", id);
   // хто не відмічений — відсутній
   for (const st of studentsOf(s.class_id)) run("INSERT OR IGNORE INTO attendance(session_id,student_id,status) VALUES(?,?,'absent')", id, st.id);
   io.to('class:' + s.class_id).emit('session', null);
   io.to('devices').emit('lab:mode', { mode: 'none' });
   tvFrame = null; io.to('tvs').emit('tv:refresh');
   // кіоски закриваються/блокуються трохи пізніше, щоб учні встигли зберегти роботу
-  if (closeSessions) setTimeout(closeKiosksAfterLesson, 8000); else closeKiosksAfterLesson();
+  clearTimeout(kioskCloseTimer);
+  if (nextStarts) return;
+  if (closeSessions) kioskCloseTimer = setTimeout(closeKiosksAfterLesson, 8000); else closeKiosksAfterLesson();
 }
 // Кіоск запускається вручну (через Veyon) — після уроку закриваємо його на всіх ПК, щоб звільнити їх для інших вчителів
 function closeKiosksAfterLesson() {
   if (!setting('close_kiosk_on_end', true)) return;
+  if (get("SELECT 1 FROM sessions WHERE status='active'")) return;   // уже почався наступний урок
   for (const id of deviceSockets.keys()) expectedExit.add(id);
   io.to('devices').emit('device:exit', { reason: 'lesson-end' }); // кіоски з автозапуску лише блокуються
 }
@@ -1043,7 +1090,7 @@ app.get('/api/files/:id', auth, (req, res) => {
   const f = get('SELECT * FROM student_files WHERE id=?', req.params.id);
   const allowed = f && (req.user.role === 'teacher' || f.student_id === req.user.id || JSON.parse(f.group_ids || '[]').includes(req.user.id));
   if (!allowed) return res.status(404).json({ error: 'Файл не знайдено' });
-  res.setHeader('Content-Disposition', `${req.query.view ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+  res.setHeader('Content-Disposition', `${req.query.view && Sec.canInline(f.name) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
   res.sendFile(f.stored);
 });
 // ======================================================================
@@ -1397,8 +1444,10 @@ app.post('/api/device/register', h(req => {
     if (!validEnrollToken(enroll_token)) bad('Ключ встановлення невірний або закінчився — створіть новий на сторінці «Комп\'ютери»');
     run('UPDATE enroll_tokens SET uses=uses+1 WHERE token=?', enroll_token);
   } else {
-    const t = get("SELECT * FROM users WHERE login=? AND role='teacher'", login);
-    if (!t || !U.verifyPw(password, t.pw_hash)) bad('Потрібен логін і пароль вчителя');
+    const lk = loginKey(req, login); tooMany(loginLimit, lk);
+    const t = get("SELECT * FROM users WHERE login=? AND role='teacher'", String(login || ''));
+    if (!t || !U.verifyPw(String(password || ''), t.pw_hash)) { loginLimit.fail(lk); bad('Потрібен логін і пароль вчителя'); }
+    loginLimit.ok(lk);
   }
   if (!(+computer_no >= 1 && +computer_no <= 99)) bad('Невірний номер ПК');
   const key = crypto.randomBytes(24).toString('hex');
@@ -1574,6 +1623,7 @@ function startServerUpdate() {
     '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
     'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
     `function St($s, $m) { [IO.File]::WriteAllText('${q(statusFile)}', (@{ state = $s; message = $m; at = (Get-Date).ToUniversalTime().ToString("o"); from = '${q(installedRev()?.sha || '')}' } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) }`,
+    '$global:InfoKlasUpdateOk = $false; $global:InfoKlasUpdateError = ""   # результат записує install-server.ps1',
     'St "running" "Завантаження з GitHub"',
     '# node і nssm — з налаштувань служби (у SYSTEM інший PATH)',
     '$svc = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\InfoKlas"',
@@ -1584,7 +1634,7 @@ function startServerUpdate() {
     '  $f = Join-Path $env:TEMP "infoklas-server.ps1"',
     `  Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/${REPO}/main/deploy/windows/install-server.ps1" -OutFile $f`,
     `  & $f -InstallDir '${q(APP_DIR)}' -Port ${+PORT}`,
-    `  if (Test-Path '${q(path.join(APP_DIR, 'installed.json'))}') { St "done" "Готово" } else { St "failed" "Інсталятор не завершив оновлення — див. журнал" }`,
+    '  if ($global:InfoKlasUpdateOk) { St "done" "Готово" } else { St "failed" $(if ($global:InfoKlasUpdateError) { $global:InfoKlasUpdateError } else { "Інсталятор не завершив оновлення — див. журнал" }) }',
     '} catch { Write-Host $_; St "failed" $_.Exception.Message }',
     '# служба має працювати за будь-якого результату',
     'try { & nssm start InfoKlas 2>$null | Out-Null } catch { Start-Service InfoKlas -ErrorAction SilentlyContinue }',
@@ -1789,16 +1839,16 @@ app.get('/tv', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', '
 // ======================================================================
 // Статика
 // ======================================================================
-app.use('/uploads/screens', auth, teacher, express.static(path.join(UPLOADS, 'screens')));
+app.use('/uploads/screens', auth, teacher, express.static(path.join(UPLOADS, 'screens'), { setHeaders: Sec.uploadHeaders }));
 // Телевізор (без облікового запису) може відкривати лише матеріали уроків (відео, зображення презентації)
-const uploadsStatic = express.static(UPLOADS);
+const uploadsStatic = express.static(UPLOADS, { setHeaders: Sec.uploadHeaders });
 app.use('/uploads', (req, res, next) => {
   if (U.verifyToken(U.parseCookies(req.headers.cookie).tok) || !tvByReq(req)) return next();
   let p; try { p = decodeURIComponent(req.path); } catch { return next(); }
   if (get('SELECT 1 FROM materials WHERE url=?', '/uploads' + p)) return uploadsStatic(req, res, next);
   next();
 });
-app.use('/uploads', auth, express.static(UPLOADS));
+app.use('/uploads', auth, uploadsStatic);
 app.use('/vendor/pdfjs', express.static(path.join(__dirname, '..', 'node_modules', 'pdfjs-dist', 'build')));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -1809,7 +1859,10 @@ const online = new Map();        // userId -> Map(socketId -> {pc})
 const deviceSockets = new Map(); // deviceId -> socketId
 const expectedExit = new Set();   // кіоски, які закрито за командою вчителя (не тривога)
 
-io.use((socket, next) => {
+// Адреса клієнта сокета з тими самими правилами довіри до проксі, що й для звичайних запитів
+const socketIp = socket => Sec.cleanIp(require('proxy-addr')(socket.request, app.get('trust proxy fn')));
+io.use((socket, next) => { try { socketAuth(socket, next); } catch (e) { console.error(e); next(new Error('auth')); } });
+function socketAuth(socket, next) {
   if (socket.handshake.auth?.tv) {
     const t = tvByKey(U.parseCookies(socket.handshake.headers.cookie).tvk || socket.handshake.auth?.tvKey);
     if (!t) return next(new Error('tv'));
@@ -1822,13 +1875,16 @@ io.use((socket, next) => {
   }
   const p = U.verifyToken(U.parseCookies(socket.handshake.headers.cookie).tok || socket.handshake.auth?.token);
   if (!p) return next(new Error('auth'));
-  const u = get('SELECT id, role, name, class_id FROM users WHERE id=?', p.uid);
-  if (!u) return next(new Error('auth'));
-  socket.user = u; socket.pc = p.pc || null;
+  const u = get('SELECT id, role, name, class_id, active, tok_ver, pc_logout_at FROM users WHERE id=?', p.uid);
+  if (!u || !u.active || (p.v || 0) !== u.tok_ver || (p.pc && u.pc_logout_at && (p.iat || 0) <= u.pc_logout_at)) return next(new Error('auth'));
+  socket.user = { id: u.id, role: u.role, name: u.name, class_id: u.class_id }; socket.pc = p.pc || null;
   next();
-});
+}
 
 io.on('connection', socket => {
+  // Помилка в обробнику (зіпсовані або порожні дані від клієнта) — у журнал, сервер працює далі
+  const on = socket.on.bind(socket);
+  socket.on = (ev, fn) => on(ev, (...a) => { try { fn(...a); } catch (e) { console.error(`Сокет, подія «${ev}»:`, e.message); } });
   if (socket.tv) {
     const t = socket.tv;
     tvSockets.set(socket.id, t.id);
@@ -1852,7 +1908,7 @@ io.on('connection', socket => {
     // ім'я ПК оновлюється при кожному підключенні (якщо комп'ютер перейменували)
     const host = String(socket.handshake.auth?.hostname || '').slice(0, 64);
     const kver = String(socket.handshake.auth?.version || '').slice(0, 20);
-    run('UPDATE devices SET last_seen=CURRENT_TIMESTAMP, name=COALESCE(NULLIF(?, \'\'), name), kiosk_version=COALESCE(NULLIF(?, \'\'), kiosk_version) WHERE id=?', host, kver, d.id);
+    run('UPDATE devices SET last_seen=CURRENT_TIMESTAMP, name=COALESCE(NULLIF(?, \'\'), name), kiosk_version=COALESCE(NULLIF(?, \'\'), kiosk_version), ip=? WHERE id=?', host, kver, socketIp(socket), d.id);
     io.to('teacher').emit('devices:changed');
     socket.on('disconnect', () => {
       if (deviceSockets.get(d.id) === socket.id) deviceSockets.delete(d.id);
@@ -1884,7 +1940,7 @@ io.on('connection', socket => {
   });
 
   // Учень залишив вікно під час демонстрації/блокування
-  socket.on('focus', ({ lost }) => {
+  socket.on('focus', ({ lost } = {}) => {
     if (u.role !== 'student') return;
     if (lost) focusAlerts.set(u.id, new Date().toISOString()); else focusAlerts.delete(u.id);
     io.to('teacher').emit('focus', { student_id: u.id, name: u.name, lost, pc: socket.pc });
@@ -1892,7 +1948,7 @@ io.on('connection', socket => {
 
   // Синхронізація демонстрації (сторінка презентації, відео)
   socket.on('demo:state', data => {
-    if (u.role !== 'teacher') return;
+    if (u.role !== 'teacher' || !data) return;
     const s = get("SELECT * FROM sessions WHERE id=?", data.session_id); if (!s) return;
     run('UPDATE sessions SET demo=? WHERE id=?', JSON.stringify(data.demo || {}), s.id);
     io.to('class:' + s.class_id).emit('demo:state', data.demo);
@@ -1908,7 +1964,7 @@ io.on('connection', socket => {
 
   // WebRTC-сигналізація для демонстрації екрана вчителя (1 -> багато)
   socket.on('rtc:want', () => { if (u.role === 'student') io.to('teacher').emit('rtc:want', { sid: socket.id, student_id: u.id }); });
-  socket.on('rtc:signal', ({ to, data }) => {
+  socket.on('rtc:signal', ({ to, data } = {}) => {
     // учень може надсилати сигнали лише вчителю, вчитель — будь-кому
     const target = io.sockets.sockets.get(to);
     if (!target) return;
@@ -1917,4 +1973,5 @@ io.on('connection', socket => {
   });
 });
 
+Backup.start(() => !!get("SELECT 1 FROM sessions WHERE status='active'"));
 server.listen(PORT, () => console.log(`Навчальна система запущена: http://localhost:${PORT}`));

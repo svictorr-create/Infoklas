@@ -166,7 +166,13 @@ const routes = [];
 export function route(pattern, handler) { routes.push({ re: new RegExp('^' + pattern.replace(/:\w+/g, '([^/]+)') + '$'), handler }); }
 export let currentCleanup = null;
 export function onLeave(fn) { currentCleanup = fn; }
+// Незбережені зміни: сторінка повідомляє функцію, що повертає true, якщо є що втратити
+let leaveGuard = null;
+export function setLeaveGuard(fn) { leaveGuard = fn; }
+export const hasUnsaved = () => { try { return !!leaveGuard?.(); } catch { return false; } };
+window.addEventListener('beforeunload', e => { if (hasUnsaved()) { e.preventDefault(); e.returnValue = ''; } });
 export async function render() {
+  leaveGuard = null;
   const hash = location.hash.slice(1) || '/';
   if (currentCleanup) { try { currentCleanup(); } catch {} currentCleanup = null; }
   document.querySelectorAll('.modal-bg').forEach(m => m.remove());

@@ -1,5 +1,5 @@
 // Кабінет вчителя
-import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE } from './core.js';
+import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard } from './core.js';
 import { richEditor } from './rte.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
@@ -474,8 +474,12 @@ async function lessonEditor(id) {
     toast(`Імпортовано ${r.steps.length} кроків. Не забудьте зберегти!`);
   };
   const collect = () => ({ ai_policy: $('#aip').value, title: $('#t').value, objectives: $('#ob').value, why: $('#wh').value, success_criteria: $('#sc').value, theory: $('#th').value, homework: $('#hw').value, steps: steps.map(s => ({ id: s.id, text: joinMedia(s) })), questions_text: $('#qs').value });
-  $('#save').onclick = async () => { await put('/lessons/' + id, collect()); toast('Урок збережено ✓'); const fresh = await api('/lessons/' + id); steps = fresh.steps.map(s => ({ id: s.id, ...splitMedia(s.text) })); drawSteps(); };
-  $('#dl').onclick = async () => { if (confirm('Видалити урок?')) { await del('/lessons/' + id); location.hash = '#/course/' + l.course_id; } };
+  $('#save').onclick = async () => { await put('/lessons/' + id, collect()); toast('Урок збережено ✓'); const fresh = await api('/lessons/' + id); steps = fresh.steps.map(s => ({ id: s.id, ...splitMedia(s.text) })); drawSteps(); markSaved(); };
+  // Без ідентифікаторів кроків: сервер призначає їх під час збереження
+  const snapshot = () => { const c = collect(); return JSON.stringify({ ...c, steps: c.steps.map(s => s.text) }); };
+  let saved = null;
+  const markSaved = () => { saved = snapshot(); };
+  $('#dl').onclick = async () => { if (confirm('Видалити урок?')) { await del('/lessons/' + id); setLeaveGuard(null); location.hash = '#/course/' + l.course_id; } };
   $('#upf').onsubmit = async e => { e.preventDefault(); await put('/lessons/' + id, collect()); await api(`/lessons/${id}/materials`, { body: new FormData(e.target) }); toast('Завантажено'); render(); };
   $('#wlf').onsubmit = async e => {
     e.preventDefault(); const f = new FormData(e.target); let url = String(f.get('url')).trim();
@@ -483,7 +487,7 @@ async function lessonEditor(id) {
     await put('/lessons/' + id, collect()); await api(`/lessons/${id}/materials`, { body: { url, title: f.get('title') || url.replace(/^https?:\/\//, ''), kind: 'worklink' } }); toast('Посилання додано'); render();
   };
   $('#lnk').onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target); await put('/lessons/' + id, collect()); await api(`/lessons/${id}/materials`, { body: { url: f.get('url'), title: f.get('title'), kind: 'link' } }); render(); };
-  $$('[data-delm]').forEach(b => b.onclick = async () => { if (confirm('Видалити матеріал?')) { await del('/materials/' + b.dataset.delm); render(); } });
+  $$('[data-delm]').forEach(b => b.onclick = async () => { if (confirm('Видалити матеріал?')) { await put('/lessons/' + id, collect()); await del('/materials/' + b.dataset.delm); render(); } });
   // ---- конспект ----
   const th = $('#th');
   const thEd = richEditor(th, { full: true });
@@ -519,6 +523,7 @@ async function lessonEditor(id) {
     box.hidden = !on; thEd.el.hidden = on; $('#nprev').textContent = on ? '✏️ Редагувати' : '👁 Як бачать учні';
     if (on) box.innerHTML = md(th.value) || '<p class="muted">Конспект порожній</p>';
   };
+  markSaved(); setLeaveGuard(() => snapshot() !== saved);
 }
 
 // =====================================================================

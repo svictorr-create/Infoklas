@@ -239,6 +239,10 @@ if (!get("SELECT id FROM users WHERE role='teacher'")) {
 
 // Міграція: коли вчитель закрив сесії учнів на ПК класу (вхід з класу, зроблений раніше, більше не діє)
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'pc_logout_at')) db.exec('ALTER TABLE users ADD COLUMN pc_logout_at INTEGER');
+// Версія входу: зростає після зміни пароля — усі попередні входи перестають діяти
+if (!all('PRAGMA table_info(users)').some(c => c.name === 'tok_ver')) db.exec('ALTER TABLE users ADD COLUMN tok_ver INTEGER NOT NULL DEFAULT 0');
+// Адреса, з якої востаннє підключався кіоск (для серверів поза школою: звідси — «ПК класу»)
+if (!all('PRAGMA table_info(devices)').some(c => c.name === 'ip')) db.exec('ALTER TABLE devices ADD COLUMN ip TEXT');
 // Індивідуальна програма учня (індивідуальна / сімейна форма навчання): власний курс замість курсу класу
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'course_id')) db.exec('ALTER TABLE users ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL');
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'study_form')) db.exec("ALTER TABLE users ADD COLUMN study_form TEXT DEFAULT 'class'");

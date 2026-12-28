@@ -1,6 +1,6 @@
 {
   "name": "infoklas",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Навчальна система для уроків інформатики",
   "main": "server/index.js",
   "scripts": {
@@ -16,6 +16,7 @@
     "mammoth": "^1.13.0",
     "multer": "^2.5.0",
     "pdfjs-dist": "^4.10.38",
+    "proxy-addr": "^2.0.8",
     "socket.io": "^4.8.4",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },

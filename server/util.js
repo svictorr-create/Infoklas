@@ -14,7 +14,7 @@ function verifyPw(pw, stored) {
   return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex'));
 }
 
-// Легкі для дітей паролі: латиниця без схожих літер + 2 цифри (напр. "tiger47").
+// Легкі для дітей паролі: англійське слово + 4 цифри (напр. "tiger4716") — понад 500 тисяч варіантів.
 const WORDS = ['tiger', 'panda', 'robot', 'pixel', 'rocket', 'lemon', 'mango', 'koala', 'zebra', 'comet',
   'cloud', 'river', 'storm', 'maple', 'tulip', 'otter', 'eagle', 'shark', 'whale', 'cactus', 'piano',
   'violin', 'magic', 'ninja', 'pirate', 'planet', 'moon', 'sun', 'star', 'lion', 'wolf', 'fox', 'bear',
@@ -22,7 +22,7 @@ const WORDS = ['tiger', 'panda', 'robot', 'pixel', 'rocket', 'lemon', 'mango', '
   'bison', 'hippo', 'gecko', 'cobra', 'falcon', 'dragon', 'castle', 'forest', 'ocean', 'island', 'jungle'];
 function genPassword() {
   const w = WORDS[crypto.randomInt(WORDS.length)];
-  return w + String(crypto.randomInt(10, 100));
+  return w + String(crypto.randomInt(1000, 10000));
 }
 
 // Транслітерація (КМУ 2010, спрощено) для логінів
@@ -59,7 +59,9 @@ function parseCookies(str = '') {
   const out = {};
   str.split(';').forEach(p => {
     const i = p.indexOf('=');
-    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    if (i <= 0) return;
+    const v = p.slice(i + 1).trim();
+    try { out[p.slice(0, i).trim()] = decodeURIComponent(v); } catch { /* зіпсований cookie (напр. «%») — ігноруємо */ }
   });
   return out;
 }

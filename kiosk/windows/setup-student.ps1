@@ -46,6 +46,9 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 $KioskExe = "$env:ProgramFiles\InfoKlas Kiosk\InfoKlas Kiosk.exe"
 $ProgData = Join-Path $env:ProgramData "InfoKlas"
 $Launcher = Join-Path $ProgData "kiosk-start.ps1"
+# Адреса сервера й ключ ПК для служби оновлення. Служба працює від імені SYSTEM, тому не читає config.json
+# з профілю учня (учень може його змінити), а лише цей файл: доступ — тільки адміністратори й SYSTEM.
+$UpdConfig = Join-Path $ProgData "updater.json"
 $HklmRun = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 $adminsGroup = (Get-LocalGroup -SID "S-1-5-32-544").Name
 $usersGroup = (Get-LocalGroup -SID "S-1-5-32-545").Name   # «Користувачі» / «Users» незалежно від мови Windows
@@ -54,6 +57,14 @@ $usersGroup = (Get-LocalGroup -SID "S-1-5-32-545").Name   # «Користува
 function Set-Reg($path, $name, $value, $type = "DWord") {
   if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
   New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force | Out-Null
+}
+# Тека службових скриптів: змінювати можуть лише адміністратори і SYSTEM (навіть якщо її хтось створив раніше)
+function Protect-ProgData {
+  New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
+  icacls $ProgData /setowner "*S-1-5-32-544" /T /C /Q | Out-Null
+  icacls $ProgData /reset /T /C /Q | Out-Null
+  icacls $ProgData /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+  if (Test-Path $UpdConfig) { icacls $UpdConfig /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null }
 }
 # SID усіх членів групи «Адміністратори» (через ADSI — працює і з доменними записами, і з «осиротілими» SID)
 function Get-AdminSids {
@@ -169,6 +180,10 @@ if ($ConfigJson) {
     if ($t.Sid -ne "DEFAULT") { icacls $dir /grant "*$($t.Sid):(OI)(CI)F" /T /Q | Out-Null }
     Write-Host "   налаштування кіоску: $($t.Name)"
   }
+  $c = $ConfigJson | ConvertFrom-Json
+  New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
+  [IO.File]::WriteAllText($UpdConfig, (@{ server = $c.server; key = $c.key } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  Protect-ProgData
   $global:LASTEXITCODE = 0; return
 }
 
@@ -234,9 +249,7 @@ Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskFor" $For "String"
 Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskStudent" $(if ($For -eq "student") { $Student } else { "" }) "String"
 Set-Reg "HKLM:\SOFTWARE\InfoKlas" "KioskAutoStart" $(if ($NoAutoStart) { 0 } else { 1 })
 
-# Тека службових скриптів: змінювати можуть лише адміністратори і SYSTEM
-New-Item -ItemType Directory -Force -Path $ProgData | Out-Null
-icacls $ProgData /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+Protect-ProgData
 
 # Запуск кіоску в сеансі користувача (автозапуск «усі користувачі» і перезапуск після оновлення)
 $ps = @'
@@ -268,12 +281,10 @@ $Exe = "$env:ProgramFiles\InfoKlas Kiosk\InfoKlas Kiosk.exe"
 $Log = "$env:ProgramData\InfoKlas\kiosk-update.log"
 function Log($m) { try { Add-Content -Path $Log -Value ("{0:yyyy-MM-dd HH:mm} {1}" -f (Get-Date), $m) -Encoding UTF8 } catch {} }
 function Ver { if ((Test-Path $Exe) -and ((Get-Item $Exe).VersionInfo.ProductVersion -match '(\d+\.\d+\.\d+)')) { return $Matches[1] }; return "0.0.0" }
-# Адреса сервера і ключ ПК — з налаштувань кіоску в профілі учня
+# Адреса сервера і ключ ПК — лише з захищеного файлу (config.json у профілі учень може змінити)
 $cfg = $null
-foreach ($f in Get-ChildItem "$env:SystemDrive\Users\*\AppData\Roaming\infoklas-kiosk\config.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending) {
-  try { $c = Get-Content -Raw $f.FullName | ConvertFrom-Json; if ($c.server -and $c.key) { $cfg = $c; break } } catch {}
-}
-if (-not $cfg) { exit 0 }
+try { $cfg = Get-Content -Raw "$env:ProgramData\InfoKlas\updater.json" | ConvertFrom-Json } catch {}
+if (-not $cfg -or -not $cfg.server -or -not $cfg.key) { exit 0 }   # кіоск встановлено вручну — оновлюється вручну
 $srv = $cfg.server.TrimEnd("/"); $key = $cfg.key; $v = Ver
 function Report($body) { $body.key = $key; try { Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Method Post -ContentType "application/json" -Uri "$srv/api/device/update-result" -Body ($body | ConvertTo-Json) | Out-Null } catch {} }
 try { $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 "$srv/api/device/update?key=$([Uri]::EscapeDataString($key))&v=$v" } catch { exit 0 }
@@ -308,7 +319,8 @@ try {
   $act2 = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $launchCmd
   $pr2 = New-ScheduledTaskPrincipal -GroupId $usersGroup -RunLevel Limited
   Register-ScheduledTask -TaskName "InfoKlas Kiosk Start" -Action $act2 -Principal $pr2 -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -MultipleInstances Parallel) -Force | Out-Null
-  Write-Host "   кіоск оновлюватиметься з сервера сам (перевірка кожні 5 хв)"
+  if ($Quiet -or (Test-Path $UpdConfig)) { Write-Host "   кіоск оновлюватиметься з сервера сам (перевірка кожні 5 хв)" }
+  else { Write-Host "   Автоматичне оновлення працює лише після встановлення файлом зі сторінки «Комп'ютери»." -ForegroundColor Yellow }
 } catch { Write-Host "   не вдалося створити завдання оновлення: $($_.Exception.Message)" -ForegroundColor Yellow }
 
 # ---------- 4. Налаштування комп'ютера ----------

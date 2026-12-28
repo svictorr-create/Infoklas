@@ -406,5 +406,6 @@ if (!autostartArg && !hasArg('--restore-keys')) app.whenReady().then(() => {
   else { connect(); if (START_OPEN) showApp(); else showLock(); }
   setInterval(enforceApps, 4000); setInterval(watchAi, 5000);
 });
-app.on('before-quit', e => { if (!allowQuit) e.preventDefault(); else { holdKeys(false); for (const w of urlWins.values()) { w.allowClose = true; w.destroy(); } } });
+// Windows: вікно з closable:false не закривається навіть під час виходу і скасовує його — дозволяємо закриття перед самим виходом
+app.on('before-quit', e => { if (!allowQuit) e.preventDefault(); else { holdKeys(false); if (win && !win.isDestroyed()) win.setClosable(true); for (const w of urlWins.values()) { w.allowClose = true; w.destroy(); } } });
 app.on('window-all-closed', () => { if (allowQuit) app.quit(); });

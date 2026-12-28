@@ -556,15 +556,61 @@ if ($Restore) { Restore-Data $Restore $false; exit 0 }
 if ($Uninstall) { Uninstall-Server $(if ($PurgeData) { "archive" } else { "keep" }) $false; exit 0 }
 if (-not $Menu) { if ($HasSrc) { Install-Server } else { Update-FromGitHub }; exit 0 }
 
+# ---------- Версії: що встановлено і що найновіше на GitHub ----------
+function Newer([string]$a, [string]$b) { try { return ([version]$a -gt [version]$b) } catch { return $false } }   # чи $a новіша за $b
+function Get-Latest {
+  $h = @{ "User-Agent" = "InfoKlas" }; $o = @{ Server = ""; ServerDate = ""; Kiosk = ""; KioskDate = ""; At = (Get-Date) }
+  try {
+    $rel = Invoke-RestMethod -UseBasicParsing -TimeoutSec 8 -Headers $h "https://api.github.com/repos/svictorr-create/Infoklas/releases?per_page=100"
+    foreach ($x in $rel) {
+      if ($x.draft -or "$($x.tag_name)" -notmatch '^(server|kiosk)-v(\d+\.\d+\.\d+)$') { continue }
+      $k = if ($Matches[1] -eq "server") { "Server" } else { "Kiosk" }; $v = $Matches[2]
+      if (-not $o[$k] -or (Newer $v $o[$k])) { $o[$k] = $v; $o[$k + "Date"] = try { ([datetime]$x.published_at).ToString("dd.MM.yyyy") } catch { "" } }
+    }
+  } catch {}
+  # GitHub обмежує кількість запитів до API — тоді беремо номер версії прямо з файлів проєкту
+  foreach ($p in @("Server", "package.json"), @("Kiosk", "kiosk/package.json")) {
+    if (-not $o[$p[0]]) { try { $o[$p[0]] = "$((Invoke-RestMethod -UseBasicParsing -TimeoutSec 8 -Headers $h "https://raw.githubusercontent.com/svictorr-create/Infoklas/main/$($p[1])").version)" } catch {} }
+  }
+  return $o
+}
+# Версія інсталятора кіоску, який сервер роздає на ПК учнів
+function Get-KioskVer {
+  try { $v = "$((Get-Item (Join-Path $InstallDir "data\kiosk\kiosk-setup.exe") -ErrorAction Stop).VersionInfo.ProductVersion)".Trim(); if ($v -match '^\d+\.\d+\.\d+') { return $Matches[0] } } catch {}
+  return ""
+}
+function Write-VerLine([string]$name, [string]$have, [string]$last, [string]$date, [string]$none) {
+  Write-Host ("  {0,-18}{1,-22}" -f $name, $(if ($have) { $have } else { $none })) -NoNewline
+  if (-not $last) { Write-Host "не вдалося перевірити" -ForegroundColor Yellow; return }
+  Write-Host ("{0,-24}" -f ($last + $(if ($date) { " від $date" }))) -NoNewline
+  if (-not $have -or $have -eq "?") { Write-Host "" }
+  elseif (Newer $last $have) { Write-Host "є новіша" -ForegroundColor Yellow }
+  else { Write-Host "найновіша" -ForegroundColor Green }
+}
+$Latest = $null
+$SrcVer = if ($HasSrc) { try { "$((Get-Content (Join-Path $Src "package.json") -Raw | ConvertFrom-Json).version)" } catch { "" } } else { "" }
+
 while ($true) {
   $ver = $null
   if (Installed) { $ver = Get-Ver; if (-not $ver) { $ver = "?" } }
   Write-Host ""
   Write-Host "  ═══ ІнфоКлас — сервер ═══" -ForegroundColor Cyan
-  Write-Host ("  " + $(if ($ver) { "Встановлено: версія $ver у $InstallDir (порт $Port)" } else { "Сервер на цьому ПК ще не встановлено" }))
+  Write-Host ("  " + $(if ($ver) { "Встановлено у $InstallDir (порт $Port)" } else { "Сервер на цьому ПК ще не встановлено" }))
+  if (-not $Latest -or -not $Latest.Server -or ((Get-Date) - $Latest.At).TotalMinutes -gt 10) {
+    Write-Host "  Перевіряю найновіші версії на GitHub..." -ForegroundColor DarkGray
+    $Latest = Get-Latest
+  }
   Write-Host ""
-  if ($HasSrc) { Write-Host "  1 — $(if ($ver) { 'Перевстановити з цієї теки' } else { 'Встановити з цієї теки' }) (дані зберігаються)" }
-  Write-Host "  2 — $(if ($ver) { 'Оновити до останньої версії з GitHub' } else { 'Встановити останню версію з GitHub' }) (дані зберігаються)"
+  Write-Host ("  {0,-18}{1,-22}{2}" -f "", "На цьому ПК", "Найновіша версія") -ForegroundColor DarkGray
+  Write-VerLine "Сервер" $ver $Latest.Server $Latest.ServerDate "не встановлено"
+  Write-VerLine "Кіоск для учнів" (Get-KioskVer) $Latest.Kiosk $Latest.KioskDate "ще не завантажено"
+  if (-not $Latest.Server) { Write-Host "  Немає зв'язку з GitHub: перевірте інтернет." -ForegroundColor Yellow }
+  if ($SrcVer -and (Newer $Latest.Server $SrcVer)) { Write-Host "  Увага: у цьому інсталяторі старіша версія ($SrcVer). Щоб отримати $($Latest.Server), виберіть 2." -ForegroundColor Yellow }
+  Write-Host ""
+  $sv = if ($SrcVer) { " версію $SrcVer" } else { "" }
+  $lv = if ($Latest.Server) { "версії $($Latest.Server)" } else { "останньої версії" }
+  if ($HasSrc) { Write-Host "  1 — $(if ($ver) { "Перевстановити$sv з цієї теки" } else { "Встановити$sv з цієї теки" }) (дані зберігаються)" }
+  Write-Host "  2 — $(if ($ver) { "Оновити до $lv з GitHub" } else { "Встановити найновішу версію $($Latest.Server) з GitHub" -replace '  ', ' ' }) (дані зберігаються)"
   if ($ver) {
     Write-Host "  3 — Показати пароль вчителя"
     Write-Host "  4 — Змінити пароль вчителя"

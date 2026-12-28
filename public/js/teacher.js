@@ -1,5 +1,5 @@
 // Кабінет вчителя
-import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate } from './core.js';
+import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate, alarm, initAlarm, violationSound, systemNotify } from './core.js';
 import { richEditor } from './rte.js';
 import { guidePage } from './guide.js';
 import { guardCard, addAppDialog, findAppDialog, processDialog } from './guard.js';
@@ -34,7 +34,26 @@ export function registerTeacher(shell) {
   route('/lesson/:id', id => { location.hash = '#/lesson-edit/' + id; });
 }
 
+// ---------- Порушення ----------
+const violWho = v => v.names.join(', ') || 'учня не визначено';
+const violWhat = v => `${v.icon} ${v.label}${v.detail ? ': ' + v.detail : ''}`;
+const violTime = t => new Date(t.replace(' ', 'T') + 'Z').toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+const soundSwitch = () => `<label class="switch"><input type="checkbox" class="viol-snd" ${violationSound.on ? 'checked' : ''}> 🔊 Звук при порушенні (на цьому комп'ютері)</label>`;
+const bindSound = root => $$('.viol-snd', root).forEach(x => x.onchange = () => { violationSound.on = x.checked; if (x.checked) alarm(); });
+function saveCsv(name, rows) {
+  const csv = '\ufeff' + rows.map(r => r.map(x => { const s = String(x ?? ''); return `"${(/^[=+\-@]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`; }).join(';')).join('\n');
+  if (window.InfoKlasApp?.saveFile) { InfoKlasApp.saveFile(name, 'text/csv', btoa(String.fromCharCode(...new TextEncoder().encode(csv)))); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
 export function onTeacherSocket(s) {
+  initAlarm();
+  s.on('violation', v => {
+    const text = `⚠️ ПК ${v.pc} · ${violWho(v)}. ${violWhat(v)}`;
+    alarm(); toast(text, 'err', 10000);
+    if (window.InfoKlasApp) { try { InfoKlasApp.notify(text, '#/live/' + v.session_id); } catch {} } else systemNotify(text);
+    emit('live', { ev: 'violation', d: v });
+  });
   teacherRtcInit(s);
   ['help:new', 'finish', 'progress', 'presence', 'focus', 'login', 'live:changed', 'devices:changed'].forEach(ev => s.on(ev, d => emit('live', { ev, d })));
   s.on('focus', d => { if (d.lost) emit('focusAlert', d); });
@@ -237,6 +256,7 @@ async function studentProfile(id) {
     <div class="grid2">
       <section class="card"><h3>Уроки</h3><table class="tbl compact">${d.lessons.map(l => `<tr><td><span class="st ${STATES[l.status?.state || 'none'].cls}">${STATES[l.status?.state || 'none'].icon}</span></td>
         <td><a href="#" data-cell="${l.id}">${esc(l.title)}</a></td><td class="muted">${l.notes_read ? `<span title="Конспект прочитано ${fmtDate(l.notes_read, true)}">📖</span> ` : ''}${l.status?.total ? `сам ${l.status.self}, у групі ${l.status.group} / ${l.status.total}` : ''}${l.status?.home ? ' · 🏠' : ''}${d.notes.some(n => n.lesson_id === l.id) ? ' · 📝' : ''}</td></tr>`).join('')}</table></section>
+      ${d.violations.length ? `<section class="card"><h3>⚠️ Порушення на уроках (${d.violations.length})</h3><div class="viol-list">${d.violations.map(v => `<div class="viol-row"><div><a href="#/live/${v.session_id}">${fmtDate(v.date)} · ${esc(v.lesson_title || 'урок')}</a> · ПК ${v.pc ?? '—'}<div class="small">${esc(violWhat(v))}${v.count > 1 ? ` ×${v.count}` : ''}</div></div></div>`).join('')}</div></section>` : ''}
       <section class="card"><h3>📝 Нотатки вчителя</h3>${d.notes.map(n => `<div class="note-item"><a href="#" data-cell="${n.lesson_id}"><b>${esc(n.lesson_title || 'Урок')}</b></a> <small class="muted">${fmtDate(n.updated_at, true)}</small><div class="note-text">${esc(n.text)}</div></div>`).join('') || '<p class="muted">Поки немає. Нотатку можна записати на уроці (клік по учню) або в журналі (клік по клітинці).</p>'}</section>
       <section class="card"><h3>Оцінки</h3>${d.grades.map(g => `<div class="grade-row"><span class="grade">${esc(g.value)}</span> ${esc(g.kind)} ${g.lesson_title ? '— ' + esc(g.lesson_title) : ''} <small class="muted">${fmtDate(g.created_at)} ${esc(g.comment)}</small></div>`).join('') || '<p class="muted">немає</p>'}</section>
       <section class="card"><h3>Відвідування</h3><table class="tbl compact">${d.attendance.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.title || '')}</td><td>${{ present: '✅ був', late: '⏰ запізнився', absent: '❌ відсутній' }[a.status]}</td></tr>`).join('') || '<tr><td class="muted">немає записів</td></tr>'}</table></section>
@@ -570,6 +590,7 @@ async function livePage(id) {
       <div><div id="grid" class="pc-grid"></div><div id="unseated"></div></div>
       <aside class="live-side">
         <section class="card"><h3>🙋 Запитання <span id="hq-n"></span></h3><div id="helpq"></div></section>
+        <section class="card viol-card"><h3>⚠️ Порушення <span id="viol-n"></span></h3>${active ? soundSwitch() : ''}<div id="viols"></div></section>
         <section class="card" id="links-card"><h3>🔗 Відкриті посилання</h3><div id="links"></div></section>
         <section class="card"><h3>✅ Завершили</h3><div id="fins"></div></section>
         <section class="card"><h3>📋 Присутність</h3><div id="att"></div></section>
@@ -580,6 +601,7 @@ async function livePage(id) {
   const progressOf = st => st.steps.length;
   let alongUpdate = null; // 👣 оновлення панелі «Виконуємо разом» після кожного оновлення даних уроку
 
+  bindSound(main);
   function draw() {
     if (active) $$('#modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === L.session.mode));
     if (alongUpdate) alongUpdate();
@@ -597,10 +619,10 @@ async function livePage(id) {
       const on = g.some(st => st.online?.includes(pc));
       const helpOpen = L.help.filter(h => h.status === 'open' && (h.computer_no === pc || g.some(st => st.id === h.student_id))).length;
       const fin = g.some(st => st.finished?.finished_at);
-      const lost = g.some(st => st.focusLost);
+      const lost = g.some(st => st.focusLost), vn = L.violations.filter(v => v.pc === pc && v.kind !== 'exit').reduce((a, v) => a + v.count, 0);
       const k = L.kiosks?.[pc];
       html += `<div class="pc ${g.length ? '' : 'empty'} ${on ? 'on' : ''} ${helpOpen ? 'help' : ''} ${fin ? 'fin' : ''} ${lost ? 'lost' : ''}" data-pc="${pc}">
-        <div class="pc-top"><b>ПК ${pc}${k?.name ? `<small class="host" title="Ім'я комп'ютера в Windows/Linux">${esc(k.name)}</small>` : ''}</b><span>${k?.online ? `<button class="pc-procs" data-procs="${k.id}" data-pcno="${pc}" title="Процеси: що запущено на цьому ПК">📋</button> ` : ''}${k ? (k.online ? `<span title="Кіоск запущено${k.locked ? ', заблоковано' : ''}">${k.locked ? '🔒' : '🖥'}</span> ` : '<span title="Кіоск не запущено" class="off">🖥</span> ') : ''}${on ? '🟢' : '⚪'}${helpOpen ? ' 🙋' : ''}${fin ? ' ✅' : ''}${lost ? ' ⚠️' : ''}</span></div>
+        <div class="pc-top"><b>ПК ${pc}${k?.name ? `<small class="host" title="Ім'я комп'ютера в Windows/Linux">${esc(k.name)}</small>` : ''}</b><span>${vn ? `<span class="viol-badge" title="Порушень на цьому ПК">⚠️ ${vn}</span> ` : ''}${k?.online ? `<button class="pc-procs" data-procs="${k.id}" data-pcno="${pc}" title="Процеси: що запущено на цьому ПК">📋</button> ` : ''}${k ? (k.online ? `<span title="Кіоск запущено${k.locked ? ', заблоковано' : ''}">${k.locked ? '🔒' : '🖥'}</span> ` : '<span title="Кіоск не запущено" class="off">🖥</span> ') : ''}${on ? '🟢' : '⚪'}${helpOpen ? ' 🙋' : ''}${fin ? ' ✅' : ''}${lost ? ' ⚠️' : ''}</span></div>
         <div class="chips">${g.map(st => chip(st)).join('') || '<span class="muted small">вільний</span>'}</div>
         ${g.length && total ? `<div class="progress thin"><div style="width:${prog / total * 100}%"></div></div><div class="small muted">${prog}/${total}${prog < total && L.lesson.steps[prog] ? ' · ' + esc(plainText(L.lesson.steps[prog].text).slice(0, 40)) : ''}</div>` : ''}
       </div>`;
@@ -621,6 +643,10 @@ async function livePage(id) {
 
     // --- Завершили ---
     $('#fins').innerHTML = L.finishes.map(f => `<div class="fin-row" data-f="${f.id}">${f.file ? `<img src="${esc(f.file)}" class="thumb">` : ''}<div><b>${esc(f.name)}</b> <small class="muted">${fmtDate(f.created_at, true)}</small>${f.text ? `<div class="small">«${esc(f.text)}»</div>` : ''}${f.files?.length ? `<div class="small">📎 ${f.files.map(x => esc(x.name)).join(', ')}</div>` : ''}</div></div>`).join('') || '<p class="muted small">Поки ніхто</p>';
+    // --- Порушення (лог уроку) ---
+    $('#viol-n').textContent = L.violations.length ? `(${L.violations.length})` : '';
+    $('#viols').innerHTML = L.violations.map(v => `<div class="viol-row"><div><b>ПК ${v.pc ?? '—'}</b> · ${esc(violWho(v))}<div class="small">${esc(violWhat(v))}</div><small class="muted">${violTime(v.at)}${v.count > 1 ? ` · ${v.count} рази(ів), востаннє ${violTime(v.last_at)}` : ''}</small></div><button class="btn sm ghost" data-vdel="${v.id}" title="Прибрати помилковий запис">✕</button></div>`).join('')
+      + (L.violations.length ? '<button class="btn sm ghost" id="viol-csv">⬇ Зберегти список (CSV)</button>' : '') || '<p class="muted small">Немає</p>';
     const openLinks = (L.links || []).filter(k => !k.closed_at);
     $('#links-card').style.display = openLinks.length ? '' : 'none';
     $('#links').innerHTML = openLinks.map(k => `<div class="link-live"><span>${k.lock ? '🔒 ' : ''}<a href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.title || k.url)}</a>${k.pcs ? ` <small class="muted">ПК ${JSON.parse(k.pcs).join(', ')}</small>` : ''}</span><button class="btn sm" data-closelink="${k.id}" title="Закрити на ПК учнів">✕</button></div>`).join('')
@@ -634,6 +660,8 @@ async function livePage(id) {
       ${role} ${esc(st.name.split(' ').slice(0, 2).reverse().join(' '))}${st.finished?.finished_at ? ' ✅' : ''}${st.note ? ' <span title="' + esc(st.note.text) + '">📝</span>' : ''}</span>`;
   }
   function bind() {
+    $$('[data-vdel]').forEach(b => b.onclick = async () => { if (!confirm('Прибрати цей запис? Учень теж перестане його бачити.')) return; await del('/violations/' + b.dataset.vdel); refresh(); });
+    $('#viol-csv')?.addEventListener('click', () => saveCsv(`porushennia-${s.date}.csv`, [['Час', 'ПК', 'Учні', 'Порушення', 'Подробиці', 'Разів', 'Востаннє'], ...L.violations.map(v => [violTime(v.at), v.pc, violWho(v), v.label, v.detail, v.count, violTime(v.last_at)])]));
     $$('.pc-procs').forEach(b => b.onclick = e => { e.stopPropagation(); processDialog(+b.dataset.procs, b.dataset.pcno); });
     $$('.chip').forEach(c => {
       c.ondragstart = e => e.dataTransfer.setData('sid', c.dataset.sid);
@@ -1403,6 +1431,7 @@ async function settingsPage() {
       <label>Термін дії одноразового коду, хв<input type="number" id="ttl" value="${s.unlock_ttl}"></label>
       <label class="switch"><input type="checkbox" id="uos" ${s.unlock_on_start ? 'checked' : ''}> Розблоковувати кіоски, коли я натискаю «▶ Почати урок»</label><br><br>
       <label class="switch"><input type="checkbox" id="cke" ${s.close_kiosk_on_end ? 'checked' : ''}> Після «🏁 Завершити урок»: кіоск з автозапуску (обліковий запис учня) <b>блокується</b>, запущений вручну через Veyon — <b>закривається</b></label><br><br>
+      ${soundSwitch()}<br><br>
       <button class="btn primary" id="sv">Зберегти</button></section>
     <section class="card" id="guard"><h3>🛡 Оновлюваний список небажаних сайтів</h3><p class="muted">Завантаження…</p></section>
     <section class="card"><h3>Номер цього комп'ютера (для входу з браузера без кіоску)</h3>
@@ -1412,6 +1441,7 @@ async function settingsPage() {
       <div class="row wrap"><button class="btn" id="app-srv">✏️ Змінити адресу сервера</button><button class="btn ghost" id="app-rl">🔄 Перезавантажити</button></div></section>` : ''}
     <section class="card"><h3>Пароль вчителя</h3>
       <div class="row wrap"><input type="password" id="op" placeholder="Старий пароль"><input type="password" id="np" placeholder="Новий пароль"><button class="btn" id="cp">Змінити</button></div></section>`, '#/settings');
+  bindSound(main);
   $('#sv').onclick = async () => { await put('/settings', { computers: +$('#pcs').value, blocked_apps: $('#ba').value.split('\n'), unlock_ttl: +$('#ttl').value, close_kiosk_on_end: $('#cke').checked, unlock_on_start: $('#uos').checked, apps_text: $('#apps').value, ai_services_text: $('#aisvc').value, sites_text: $('#sites').value }); toast('Збережено'); };
   guardCard($('#guard'));
   // Додане одразу збережено на сервері — дописуємо і в поля, щоб «Зберегти» його не стерло

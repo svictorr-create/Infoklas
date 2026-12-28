@@ -503,3 +503,9 @@ body.along-on { padding-top: 42px; }
 
 .aa-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; overflow-wrap: anywhere; } .aa-row input { margin-top: 4px; flex: none; } .aa-row span { min-width: 0; }
 .find-row { margin-bottom: 14px; }
+
+/* Порушення */
+.viol-row { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } .viol-row > div { min-width: 0; }
+#viols, .viol-list { max-height: 340px; overflow-y: auto; } .viol-card .switch { font-size: .88em; }
+.viol-badge { background: var(--bad); color: #fff; border-radius: 9px; padding: 1px 7px; font-size: .8em; font-weight: 700; }
+.viol-mine { border-left: 4px solid var(--bad); }

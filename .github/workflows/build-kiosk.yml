@@ -38,6 +38,16 @@ jobs:
         if: runner.os == 'Windows'
         run: npx electron test/links.js
         timeout-minutes: 3
+      - name: Розпізнавання ШІ за заголовком вікна (Windows)
+        if: runner.os == 'Windows'
+        run: npx electron test/titles.js
+        timeout-minutes: 3
+      - name: Розпізнавання ШІ за заголовком вікна (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q openbox xvfb >/dev/null
+          xvfb-run -a sh -c 'openbox & sleep 2; npx electron --no-sandbox test/titles.js'
+        timeout-minutes: 4
       - run: ${{ matrix.cmd }}
       - uses: actions/upload-artifact@v4
         with:

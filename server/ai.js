@@ -37,4 +37,10 @@ function parseServices(text) {
   return out;
 }
 
-module.exports = { LEVELS, norm, DEFAULT_SERVICES_TEXT, parseServices, servicesPlain: t => plainText(t, SERVICE_ICONS) };
+// Адреси чат-ботів і генераторів: якщо ШІ на уроці заборонено, їх відкриття — порушення (навчальні інструменти на зразок Canva чи DeepL сюди не входять)
+const HOSTS = ['chatgpt.com', 'chat.openai.com', 'openai.com', 'gemini.google.com', 'bard.google.com', 'aistudio.google.com', 'notebooklm.google.com', 'copilot.microsoft.com', 'copilot.com', 'copilot.cloud.microsoft',
+  'claude.ai', 'claude.com', 'perplexity.ai', 'deepseek.com', 'grok.com', 'x.ai', 'mistral.ai', 'qwen.ai', 'poe.com', 'huggingface.co', 'meta.ai', 'kimi.com', 'kimi.ai', 'moonshot.ai', 'you.com', 'character.ai', 'pi.ai',
+  'gamma.app', 'suno.com', 'suno.ai', 'midjourney.com', 'ideogram.ai', 'leonardo.ai', 'firefly.adobe.com', 'manus.im', 'lovable.dev', 'groq.com', 'duck.ai', 'giga.chat', 'photomath.com', 'phind.com', 'writesonic.com', 'jasper.ai', 'quillbot.com', 'aichatting.net', 'chatgptfree.ai', 'monica.im', 'sider.ai', 'blackbox.ai', 'z.ai'];
+const inHosts = (host, list) => list.some(x => host === x || host.endsWith('.' + x));
+
+module.exports = { HOSTS, inHosts, LEVELS, norm, DEFAULT_SERVICES_TEXT, parseServices, servicesPlain: t => plainText(t, SERVICE_ICONS) };

@@ -186,6 +186,20 @@ export async function render() {
 }
 
 // ---------- Сповіщення ----------
+// Сигнал порушення: два короткі тони. Браузер дозволяє звук лише після першого кліку на сторінці
+let audio = null;
+const unlockAudio = () => { try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch {} };
+export const violationSound = { get on() { return localStorage.getItem('violSound') !== '0'; }, set on(v) { localStorage.setItem('violSound', v ? '1' : '0'); } };
+export function initAlarm() { for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, unlockAudio, { capture: true, passive: true }); unlockAudio(); }
+export function alarm() {
+  if (!violationSound.on) return;
+  unlockAudio(); if (!audio) return;
+  [[660, 0], [440, .2]].forEach(([f, t]) => {
+    const o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime + t;
+    o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(.22, at); g.gain.exponentialRampToValueAtTime(.001, at + .18);
+    o.connect(g); g.connect(audio.destination); o.start(at); o.stop(at + .19);
+  });
+}
 export function beep() {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();

@@ -21,8 +21,18 @@ export function registerStudent(shell) {
   route('/training', trainingPage);
 }
 
+// Мої порушення: учень бачить те саме, що записано вчителю
+const violText = v => `${v.icon} ${v.label}${v.detail ? ': ' + v.detail : ''}`;
+const violBox = l => l?.length ? `<section class="card viol-mine"><h3>⚠️ Мої порушення на цьому уроці</h3>${l.map(v => `<div class="viol-row"><div>${esc(violText(v))}${v.count > 1 ? ` <b>×${v.count}</b>` : ''}</div></div>`).join('')}<p class="hint">Вчитель теж це бачить. Сталося випадково? Підійди й поясни: запис можна прибрати.</p></section>` : '';
+function drawViol() { const b = $('#violbox'); if (b && cur) b.innerHTML = violBox(cur.violations); }
+
 export function onStudentSocket(s) {
   initStudentDemo(s);
+  s.on('violation', v => {
+    beep(); toast(`⚠️ Порушення! ${violText(v)}. Вчитель це бачить.`, 'err', 9000);
+    if (cur) { cur.violations = [v, ...(cur.violations || []).filter(x => x.id !== v.id)]; drawViol(); } else if (['#/', ''].includes(location.hash)) render();
+  });
+  s.on('violation:removed', ({ id }) => { if (cur) { cur.violations = (cur.violations || []).filter(x => x.id !== id); drawViol(); } else if (['#/', ''].includes(location.hash)) render(); });
   // Вчитель завершив урок і закрив сесії: на ПК класу зберігаємо роботу і виходимо
   s.on('lesson:end', async d => {
     if (!d?.close || !pcNumber()) return;
@@ -106,6 +116,7 @@ async function homePage() {
           ${s.seat.mates.length ? '· разом з: ' + s.seat.mates.map(m => esc(m.name)).join(', ') : ''}</p>` : s.pc ? `<p>ПК ${esc(s.pc)}</p>` : '<p class="muted">Ти не в класі — можеш працювати над уроком вдома.</p>'}
         </div>
         <a class="btn big primary" href="#/lesson/${s.lesson_id}">До роботи →</a></div>` : ''}
+    ${violBox(s?.violations)}
     <div class="grid2">
       <section class="card">
         <h3>📈 Мій прогрес</h3>
@@ -157,6 +168,7 @@ async function lessonPage(id) {
       ${l.group?.length > 1 ? `Група: ${l.group.map(g => `<span class="${g.role}">${g.role === 'driver' ? '⌨️' : '🧭'} ${esc(g.name)}</span>`).join(' ')}
       <br><small>${meRole === 'driver' ? 'Ти за клавіатурою: виконуй кроки. Штурмани читають інструкцію і перевіряють.' : 'Ти штурман: читай крок уголос, слідкуй, щоб водій нічого не пропустив. Потім поміняєтеся.'}</small>` : 'Працюєш самостійно'}
       </div>` : `<div class="group-bar home">🏠 Самостійна робота — прогрес зараховується лише тобі</div>`}
+    <div id="violbox">${violBox(l.violations)}</div>
     <section class="goals">
       ${l.objectives ? `<div class="goal"><div class="gi">🎯</div><div><b>Сьогодні я навчуся</b><p>${esc(l.objectives)}</p></div></div>` : ''}
       ${l.why ? `<div class="goal"><div class="gi">💡</div><div><b>Навіщо це мені</b><p>${esc(l.why)}</p></div></div>` : ''}

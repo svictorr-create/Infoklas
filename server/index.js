@@ -14,6 +14,7 @@ const Backup = require('./backup');
 const Cleanup = require('./cleanup');
 const Guard = require('./guard');
 const Finder = require('./finder');
+const Violations = require('./violations');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
 const Names = require('./names');
@@ -471,6 +472,8 @@ app.get('/api/lessons/:id', auth, h(req => {
     l.ai_info = AI.LEVELS[l.ai];
     l.ai_services = l.ai === 'deny' ? [] : aiServices();
     l.my_files = filesFor(me, id);
+    const last = get('SELECT id FROM sessions WHERE class_id=? AND lesson_id=? ORDER BY id DESC LIMIT 1', req.user.class_id, id);
+    l.violations = last ? Violations.mine(me, last.id) : [];
     // посилання від вчителя: поточний урок + останні уроки цього класу з цією темою
     l.links = all(`SELECT k.id, k.url, k.title, k.lock, k.created_at FROM session_links k JOIN sessions x ON x.id=k.session_id
       WHERE x.class_id=? AND x.lesson_id=? ORDER BY k.id DESC LIMIT 10`, req.user.class_id, id);
@@ -802,6 +805,12 @@ app.post('/api/sessions/missed', auth, teacher, h(req => {
   const { class_id, lesson_id, date, reason } = req.body;
   return { id: run("INSERT INTO sessions(class_id,lesson_id,date,status,cancel_reason) VALUES(?,?,?,'cancelled',?)", class_id, lesson_id, date || U.today(), reason || 'Повітряна тривога').lastInsertRowid };
 }));
+// Помилковий запис учитель може прибрати
+app.delete('/api/violations/:id', auth, teacher, h(req => {
+  const v = Violations.remove(+req.params.id);
+  if (v) { io.to('teacher').emit('live:changed', {}); for (const id of v.students) io.to('user:' + id).emit('violation:removed', { id: v.id }); }
+  return { ok: true };
+}));
 app.delete('/api/sessions/:id', auth, teacher, h(req => { run('DELETE FROM sessions WHERE id=?', req.params.id); return { ok: true }; }));
 
 app.get('/api/sessions/:id/live', auth, teacher, h(req => {
@@ -834,7 +843,7 @@ app.get('/api/sessions/:id/live', auth, teacher, h(req => {
   const links = all('SELECT * FROM session_links WHERE session_id=? ORDER BY id DESC', s.id);
   const kiosks = Object.fromEntries(all('SELECT id, computer_no, locked, name FROM devices').map(d => [d.computer_no, { id: d.id, online: deviceSockets.has(d.id), locked: !!d.locked, name: d.name }]));
   s.ai = aiPolicyOf(s);
-  return { session: s, lesson, students, help, finishes, links, kiosks, tvs: get('SELECT COUNT(*) n FROM tvs').n, tvs_online: tvSockets.size, ai_levels: AI.LEVELS, closeKiosk: setting('close_kiosk_on_end', true), computers: s.computers || setting('computers', 10) };
+  return { violations: Violations.ofSession(s.id), session: s, lesson, students, help, finishes, links, kiosks, tvs: get('SELECT COUNT(*) n FROM tvs').n, tvs_online: tvSockets.size, ai_levels: AI.LEVELS, closeKiosk: setting('close_kiosk_on_end', true), computers: s.computers || setting('computers', 10) };
 }));
 
 // Змінити кількість комп'ютерів посеред уроку (зламався ПК тощо)
@@ -1303,6 +1312,7 @@ app.get('/api/students/:id/profile', auth, teacher, h(req => {
     lessons: lessonIds.map(id => ({ ...lessons.find(l => l.id === id), status: status[id], notes_read: reads[id] || null })),
     grades: all('SELECT g.*, l.title lesson_title FROM grades g LEFT JOIN lessons l ON l.id=g.lesson_id WHERE student_id=? ORDER BY g.id DESC', st.id),
     notes: all('SELECT n.lesson_id, n.text, n.updated_at, l.title lesson_title FROM teacher_notes n LEFT JOIN lessons l ON l.id=n.lesson_id WHERE n.student_id=? ORDER BY n.updated_at DESC', st.id),
+    violations: Violations.ofStudent(st.id),
     logins: all('SELECT * FROM login_log WHERE user_id=? ORDER BY id DESC LIMIT 50', st.id),
     attendance: all(`SELECT a.status, x.date, l.title FROM attendance a JOIN sessions x ON x.id=a.session_id LEFT JOIN lessons l ON l.id=x.lesson_id WHERE a.student_id=? ORDER BY x.date DESC`, st.id),
     seats: all(`SELECT s.computer_no, s.role, s.was_driver, x.date, (SELECT GROUP_CONCAT(u.name, ', ') FROM seating s2 JOIN users u ON u.id=s2.student_id WHERE s2.session_id=s.session_id AND s2.computer_no=s.computer_no AND s2.student_id<>s.student_id) mates
@@ -1358,6 +1368,7 @@ app.get('/api/student/home', auth, h(req => {
   if (sess) {
     session = { id: sess.id, lesson_id: sess.lesson_id, mode: sess.mode, title: get('SELECT title FROM lessons WHERE id=?', sess.lesson_id)?.title, pc: req.pc };
     const seat = get('SELECT * FROM seating WHERE session_id=? AND student_id=?', sess.id, me.id);
+    session.violations = Violations.mine(me.id, sess.id);
     if (seat) session.seat = { ...seat, mates: all('SELECT u.name, s.role FROM seating s JOIN users u ON u.id=s.student_id WHERE s.session_id=? AND s.computer_no=? AND s.student_id<>?', sess.id, seat.computer_no, me.id) };
   }
   const homework = all(`SELECT h.*, l.title lesson_title, (SELECT created_at FROM submissions s WHERE s.homework_id=h.id AND s.student_id=?) submitted
@@ -1848,7 +1859,7 @@ app.post('/api/device/unlock', h(req => {
 app.get('/api/device/state', h(req => {
   const d = deviceByKey(req.query.key); if (!d) bad('Пристрій не зареєстровано');
   const s = get("SELECT id, mode FROM sessions WHERE status='active' ORDER BY id DESC LIMIT 1");
-  return { locked: !!d.locked, computer_no: d.computer_no, mode: s ? s.mode : 'none', session_id: s?.id || null, blocked_apps: setting('blocked_apps', []), apps: appsList(), blocked_sites: blockedSites() };
+  return { locked: !!d.locked, computer_no: d.computer_no, mode: s ? s.mode : 'none', session_id: s?.id || null, blocked_apps: setting('blocked_apps', []), apps: appsList(), blocked_sites: blockedSites(), ai_hosts: AI.HOSTS };
 }));
 
 // ======================================================================
@@ -1975,6 +1986,26 @@ function socketAuth(socket, next) {
   next();
 }
 
+// Порушення на ПК учня: у лог уроку, вчителю — сигнал, учням за цим ПК — попередження
+function violation(pc, kind, detail, host) {
+  const s = get("SELECT * FROM sessions WHERE status='active' ORDER BY id DESC LIMIT 1"); if (!s) return;
+  if (kind === 'ai') {
+    if (aiPolicyOf(s) !== 'deny') return;
+    // Посилання дав сам учитель — не порушення
+    const h = String(host || '').toLowerCase().replace(/^www\./, '');
+    const given = [...all('SELECT url FROM session_links WHERE session_id=?', s.id), ...all('SELECT url FROM materials WHERE lesson_id=?', s.lesson_id)].map(x => Sites.normSite(x.url).split('/')[0]).filter(x => x.includes('.'));
+    if (h && AI.inHosts(h, given)) return;
+  }
+  const who = [...all('SELECT student_id id FROM seating WHERE session_id=? AND computer_no=?', s.id, pc).map(r => r.id)];
+  for (const [id, m] of online) if (!who.includes(id) && [...m.values()].some(v => +v.pc === pc) && get('SELECT 1 FROM users WHERE id=? AND class_id=?', id, s.class_id)) who.push(id);
+  const r = Violations.add(s.id, pc, who, kind, detail); if (!r) return;
+  if (r.fresh && kind !== 'exit') {
+    io.to('teacher').emit('violation', r.row);
+    const { names, students, ...pub } = r.row;
+    for (const id of who) io.to('user:' + id).emit('violation', pub);
+  } else io.to('teacher').emit('live:changed', {});
+}
+
 io.on('connection', socket => {
   // Помилка в обробнику (зіпсовані або порожні дані від клієнта) — у журнал, сервер працює далі
   const on = socket.on.bind(socket);
@@ -2013,11 +2044,12 @@ io.on('connection', socket => {
       // Учень закрив кіоск / вимкнув чи перезавантажив ПК посеред уроку? (15 с — на випадок короткого збою мережі)
       setTimeout(() => {
         if (deviceSockets.has(d.id) || expectedExit.has(d.id) || get("SELECT 1 FROM devices WHERE id=? AND update_state='оновлюється…'", d.id)) return;
-        if (get("SELECT 1 FROM sessions WHERE status='active'")) notifyTeachers(`⚠️ ПК ${d.computer_no}: кіоск зник під час уроку (закрито, перезавантаження або немає мережі)`);
+        if (get("SELECT 1 FROM sessions WHERE status='active'")) { notifyTeachers(`⚠️ ПК ${d.computer_no}: кіоск зник під час уроку (закрито, перезавантаження або немає мережі)`); violation(d.computer_no, 'exit', ''); }
       }, 15000);
     });
     socket.on('device:locked', locked => { run('UPDATE devices SET locked=? WHERE id=?', locked ? 1 : 0, d.id); io.to('teacher').emit('devices:changed'); });
-    socket.on('device:killed', name => io.to('teacher').emit('notify', { text: `⛔ ПК ${d.computer_no}: закрито заборонену програму ${name}` }));
+    socket.on('device:killed', name => violation(d.computer_no, 'app', name));   // кіоски до 1.8.0
+    socket.on('device:violation', v => { if (['app', 'ai', 'site'].includes(v?.kind)) violation(d.computer_no, v.kind, v.detail, v.host); });
     return;
   }
   const u = socket.user;
@@ -2040,6 +2072,9 @@ io.on('connection', socket => {
   socket.on('focus', ({ lost } = {}) => {
     if (u.role !== 'student') return;
     if (lost) focusAlerts.set(u.id, new Date().toISOString()); else focusAlerts.delete(u.id);
+    // Коротке мигання вікна — не порушення; понад 3 с — записуємо
+    clearTimeout(socket.focusTimer);
+    if (lost && socket.pc) socket.focusTimer = setTimeout(() => { if (focusAlerts.has(u.id)) violation(+socket.pc, 'focus', ''); }, 3000);
     io.to('teacher').emit('focus', { student_id: u.id, name: u.name, lost, pc: socket.pc });
   });
 

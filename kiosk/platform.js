@@ -109,6 +109,30 @@ function findBlocked(list, blocked) {
   return list.filter(p => p.pid !== process.pid && normName(p.name) !== self && want.has(normName(p.name)));
 }
 
+// Edge, Chrome та інші браузери тримають у фоні процеси без вікон — їх запустив не учень
+const BACKGROUND = /^(msedge|chrome|opera|brave|browser|vivaldi|firefox)$/;
+/** Назви заборонених програм, які справді відкрив учень (Windows: браузер рахуємо лише з вікном) */
+async function openedByUser(found) {
+  const names = [...new Set(found.map(p => p.name))];
+  if (!isWin || !names.some(n => BACKGROUND.test(normName(n)))) return names;
+  const titled = async () => {
+    const l = await new Promise(r => details(r)); if (l.every(p => p.mem === null)) return null;   // заголовки недоступні
+    return new Set(l.filter(p => p.title).map(p => normName(p.name)));
+  };
+  let t = await titled();
+  if (t && names.some(n => BACKGROUND.test(normName(n)) && !t.has(normName(n)))) { await new Promise(r => setTimeout(r, 1500)); const t2 = await titled(); if (t2) t = new Set([...t, ...t2]); }   // вікно могло ще не відкритися
+  return names.filter(n => !BACKGROUND.test(normName(n)) || !t || t.has(normName(n)));
+}
+/** Назва ШІ-сервісу, якщо заголовок вікна — це його сторінка чи програма (а не пошук або стаття про нього) */
+const AI_NAMES = 'ChatGPT|Google Gemini|Gemini|Microsoft Copilot|Copilot|Claude|Perplexity|DeepSeek|Grok|Le Chat|Qwen Chat|Qwen|Kimi|NotebookLM|Poe';
+const BROWSER = /\s+[-–—]\s+(?:(?:[^-–—]+\s+[-–—]\s+)?Microsoft\u200b? ?Edge|Google Chrome|Chromium|Mozilla Firefox|Firefox|Opera|Brave|Vivaldi|Yandex Browser|Яндекс[ .]Браузер)[^-–—]*$/i;
+function aiInTitle(title) {
+  const t = String(title || '').trim(), page = t.replace(BROWSER, '').trim(), inBrowser = page !== t;
+  if (/пошук|поиск|search|вікіпедія|wikipedia|youtube/i.test(page)) return null;
+  const m = new RegExp(`^(${AI_NAMES})$`, 'i').exec(page) || (inBrowser && (new RegExp(`^(${AI_NAMES})\\s*[-–—|:]\\s`, 'i').exec(page) || new RegExp(`\\s[-–—|]\\s(${AI_NAMES})$`, 'i').exec(page)));
+  return m ? m[1] : null;
+}
+
 // ---------- Автозапуск ----------
 function setAutostart(app, enable = true, appName = 'infoklas-kiosk') {
   if (!isLinux) { app.setLoginItemSettings({ openAtLogin: enable, args: ['--from-login'] }); return; }
@@ -254,4 +278,4 @@ function launchApp(app, extraArgs = []) {
   return true;
 }
 
-module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, details, killByTeacher, parsePsJson, parsePsFull, kill, findBlocked, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, setLinkReader, resolveApp, launchApp };
+module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, details, killByTeacher, parsePsJson, parsePsFull, kill, findBlocked, openedByUser, aiInTitle, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, setLinkReader, resolveApp, launchApp };

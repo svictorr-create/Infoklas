@@ -81,6 +81,11 @@ const isBlockedUrl = u => {
 const BLOCKED_PAGE = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center;background:#fff7f7">
   <div><div style="font-size:72px">🚫</div><h1>Цей сайт заблоковано</h1><p style="font-size:20px">Він у списку заборонених для навчання.<br>Закрий це вікно і повертайся до роботи.</p></div>`);
 let socket = null;
+// ---------- Порушення: повідомляємо сервер, а він вирішує (урок іде? ШІ заборонено?) ----------
+let aiHosts = [];
+const report = (kind, detail, host) => { if (!locked && labMode !== 'none') socket?.emit('device:violation', { kind, detail, host }); };
+const hostOf = u => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };
+const isAi = u => { const h = hostOf(u); return !!h && !onServer(u) && aiHosts.some(x => h === x || h.endsWith('.' + x)); };
 
 // ---------- HOTP для офлайн-розблокування ----------
 function hotp(secretHex, counter) {
@@ -180,7 +185,7 @@ function connect() {
     socket.emit('device:locked', locked);
     try {
       const r = await fetch(`${cfg.server}/api/device/state?key=${cfg.key}`).then(r => r.json());
-      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; setSites(r.blocked_sites || []); closeBlockedWindows();
+      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; setSites(r.blocked_sites || []); aiHosts = r.ai_hosts || []; closeBlockedWindows();
       if (!locked) applyLayout(layout);
     } catch {}
   });
@@ -203,18 +208,35 @@ function connect() {
 }
 
 // ---------- Заборонені програми (Windows і Linux) ----------
+let sweeps = 0, sweeping = false;
 function enforceApps() {
   const names = blockedApps;
   if (!names.length) return;
-  if (!locked && labMode === 'none') return; // поза уроком ПК вільний
-  platform.processes(list => {
-    const found = platform.findBlocked(list, names);
-    const reported = new Set();
-    for (const p of found) {
-      platform.kill(p);
-      if (!reported.has(p.name)) { reported.add(p.name); socket?.emit('device:killed', p.name); }
-    }
+  if (!locked && labMode === 'none') { sweeps = 0; return; } // поза уроком ПК вільний
+  if (sweeping) return;
+  sweeping = true;
+  platform.processes(async list => {
+    try {
+      const found = platform.findBlocked(list, names);
+      // Те, що вже працювало до початку уроку (автозапуск), просто закриваємо. Далі — це вже відкрив учень
+      const byUser = found.length && sweeps++ && !locked ? await platform.openedByUser(found) : [];
+      if (!found.length) sweeps++;
+      found.forEach(platform.kill);
+      for (const n of new Set(byUser)) report('app', n);
+    } finally { sweeping = false; }
   });
+}
+// ШІ у звичайному браузері чи окремій програмі (якщо їх не заборонено) видно за заголовком вікна
+let aiSeen = new Set();
+async function watchAi() {
+  if (locked || labMode === 'none') { aiSeen = new Set(); return; }
+  try {
+    const own = new Set(BrowserWindow.getAllWindows().map(w => w.getTitle()));
+    const wins = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+    const now = new Set(wins.filter(w => !own.has(w.name)).map(w => platform.aiInTitle(w.name)).filter(Boolean));
+    for (const n of now) if (!aiSeen.has(n)) report('ai', n);
+    aiSeen = now;
+  } catch { /* список вікон недоступний */ }
 }
 
 // ---------- IPC з веб-застосунком та екраном блокування ----------
@@ -334,7 +356,7 @@ const urlWins = new Map();
 function openUrlWindow({ id, url, lock, title }) {
   if (!/^https?:\/\//i.test(url || '')) return;
   urlWins.get(id)?.destroy();
-  if (isBlockedUrl(url)) url = BLOCKED_PAGE;
+  if (isBlockedUrl(url)) { report('site', hostOf(url)); url = BLOCKED_PAGE; }
   const w = new BrowserWindow({
     width: 1200, height: 800, title: title || url, autoHideMenuBar: true, show: false,
     kiosk: !!lock, fullscreen: !!lock, alwaysOnTop: !!lock, closable: !lock, minimizable: !lock,
@@ -368,14 +390,15 @@ if (!autostartArg && !hasArg('--restore-keys')) app.whenReady().then(() => {
   ['CommandOrControl+Esc', 'Alt+F4', 'F11', 'CommandOrControl+Shift+Esc'].forEach(k => { try { globalShortcut.register(k, () => {}); } catch {} });
   // Заборонені сайти (ігри тощо) не відкриваються в жодному вікні кіоску і не вбудовуються в сторінки
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (d, cb) => {
+    if (d.resourceType === 'mainFrame' && isAi(d.url)) report('ai', hostOf(d.url), hostOf(d.url));
     if (!isBlockedUrl(d.url)) return cb({});
-    if (d.resourceType === 'mainFrame') return cb({ redirectURL: BLOCKED_PAGE });
+    if (d.resourceType === 'mainFrame') { report('site', hostOf(d.url)); return cb({ redirectURL: BLOCKED_PAGE }); }
     cb({ cancel: true });
   });
   createWindow();
   if (!cfg.key || !cfg.server) win.loadFile(path.join(__dirname, 'setup.html'));
   else { connect(); if (START_OPEN) showApp(); else showLock(); }
-  setInterval(enforceApps, 4000);
+  setInterval(enforceApps, 4000); setInterval(watchAi, 5000);
 });
 app.on('before-quit', e => { if (!allowQuit) e.preventDefault(); else { holdKeys(false); for (const w of urlWins.values()) { w.allowClose = true; w.destroy(); } } });
 app.on('window-all-closed', () => { if (allowQuit) app.quit(); });

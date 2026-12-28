@@ -255,4 +255,4 @@ async function findApp(query) {
   };
 }
 
-module.exports = { CATS, added, check, report, decide, summary, dropCat, allow, test, findApp, canBlock };
+module.exports = { raw: RAW, text, v2list, score, fold, squash, latin, COMMON, DOMAIN, CATS, added, check, report, decide, summary, dropCat, allow, test, findApp, canBlock };

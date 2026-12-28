@@ -34,6 +34,10 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: Перевірка диспетчера завдань на цій ОС
         run: node test/procs.js
+      - name: Пошук програми за ярликом меню «Пуск»
+        if: runner.os == 'Windows'
+        run: npx electron test/links.js
+        timeout-minutes: 3
       - run: ${{ matrix.cmd }}
       - uses: actions/upload-artifact@v4
         with:

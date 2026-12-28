@@ -2,7 +2,7 @@
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate } from './core.js';
 import { richEditor } from './rte.js';
 import { guidePage } from './guide.js';
-import { guardCard, findAppDialog, processDialog } from './guard.js';
+import { guardCard, addAppDialog, findAppDialog, processDialog } from './guard.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
 let shellFn = null;
@@ -1391,9 +1391,11 @@ async function settingsPage() {
       <label>🧰 Програми для практичних робіт — кнопки в кіоску учня (показуються лише встановлені на ПК).
         <small class="muted">Формат рядка: <code>Назва | команда Windows; запасна | команда Linux</code>. Команда — назва .exe або повний шлях, далі параметри. Очистіть поле й збережіть — повернеться стандартний список.</small>
         <textarea id="apps" rows="8" class="mono">${esc(s.apps_text)}</textarea></label>
+      <div class="row wrap find-row"><input id="ap-name" placeholder="Назва програми, напр. GIMP або пайтон"><button class="btn" id="ap-find" type="button">🔎 Знайти й додати до списку</button></div>
       <label>🤖 ШІ-сервіси — кнопки для учнів, коли ШІ на уроці дозволено.
         <small class="muted">Формат рядка: <code>Назва | https://адреса</code>. Порожнє поле + «Зберегти» — стандартний список.</small>
         <textarea id="aisvc" rows="4" class="mono">${esc(s.ai_services_text)}</textarea></label>
+      <div class="row wrap find-row"><input id="ais-name" placeholder="Назва сервісу, напр. Perplexity, або адреса сайту"><button class="btn" id="ais-find" type="button">🔎 Знайти й додати до списку</button></div>
       <label>🎮 Заборонені сайти — ігри, онлайн-ігри, ігрові платформи, сайти розробників ігор. Кіоск не відкриває їх у своїх вікнах.
         <small class="muted">По одному сайту в рядку (<code>roblox.com</code> блокує й усі його піддомени; <code>yandex.ru/games</code> — лише цей розділ). Рядки з <code>#</code> — коментарі. Порожнє поле + «Зберегти» — стандартний список.</small>
         <textarea id="sites" rows="8" class="mono">${esc(s.sites_text)}</textarea></label>
@@ -1417,6 +1419,15 @@ async function settingsPage() {
     const put1 = (el, l) => { if (l.length) { el.value = el.value.trimEnd() + '\n' + l.join('\n'); el.scrollTop = el.scrollHeight; } };
     put1($('#ba'), x.apps); put1($('#sites'), x.sites); $('#fa-name').value = ''; guardCard($('#guard'));
   });
+  // Те саме для програм практичних робіт і ШІ-сервісів: рядок з такою назвою замінюємо, новий — дописуємо
+  for (const [id, kind, ta] of [['ap', 'apps', '#apps'], ['ais', 'ai', '#aisvc']]) {
+    const inp = $(`#${id}-name`), open = () => addAppDialog(kind, inp.value.trim(), ch => {
+      const el = $(ta), key = l => l.split('|')[0].replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase(), lines = el.value.trimEnd().split('\n');
+      for (const c of ch) { const i = kind === 'apps' ? lines.findIndex(l => key(l) === key(c.line)) : -1; if (i < 0) lines.push(c.line); else lines[i] = c.line; }
+      el.value = lines.join('\n').trimStart(); el.scrollTop = el.scrollHeight; inp.value = '';
+    });
+    $(`#${id}-find`).onclick = open; inp.onkeydown = e => { if (e.key === 'Enter') open(); };
+  }
   $('#fa-find').onclick = findApp;
   $('#fa-name').onkeydown = e => { if (e.key === 'Enter') findApp(); };
   $('#site-addb').onclick = () => {

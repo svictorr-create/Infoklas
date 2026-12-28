@@ -111,6 +111,47 @@ export function findAppDialog(query, done) {
   if (query) go(); else q.focus();
 }
 
+// ---------- Додати програму для практичних або ШІ-сервіс за назвою ----------
+const OS = { win: '🪟 Windows', linux: '🐧 Linux', both: 'Обидві системи' };
+export function addAppDialog(kind, query, done) {
+  const apps = kind === 'apps';
+  const m = modal(`<h3>${apps ? '🔎 Додати програму для практичних робіт' : '🔎 Додати ШІ-сервіс'}</h3>
+    <div class="row wrap"><input id="aa-q" placeholder="${apps ? 'напр. GIMP, пайтон, Audacity' : 'напр. Perplexity, гамма або адреса сайту'}" value="${esc(query || '')}">${apps ? '' : '<button class="btn primary" data-os="">Знайти</button>'}</div>
+    ${apps ? `<p><b>Яка система на учнівських комп'ютерах?</b></p><div class="row wrap">${Object.entries(OS).map(([k, t]) => `<button class="btn" data-os="${k}">${t}</button>`).join('')}</div>` : ''}
+    <div id="aa-r"></div>`, { wide: true });
+  const box = $('#aa-r', m.el), q = $('#aa-q', m.el); let os = apps ? null : '';
+  const go = b => {
+    if (!q.value.trim()) { q.focus(); return toast('Введіть назву', 'err'); }
+    os = b.dataset.os; $$('[data-os]', m.el).forEach(x => x.classList.toggle('primary', x === b));
+    return busy(b, '⏳ Шукаю…', async () => draw(await api(`/finder/${kind}?os=${os}&q=` + encodeURIComponent(q.value))));
+  };
+  $$('[data-os]', m.el).forEach(b => b.onclick = () => go(b));
+  q.onkeydown = e => { if (e.key !== 'Enter') return; if (os === null) toast('Оберіть: Windows чи Linux', 'info'); else go($(`[data-os="${os}"]`, m.el)); };
+  function draw(r) {
+    const err = r.errors.length ? `<p class="warn-text">⚠️ ${esc(r.errors.join('; '))}</p>` : '';
+    if (!r.results.length) {
+      box.innerHTML = `${err}<p>Не знайдено «${esc(r.query)}»${apps && os !== 'both' ? ` для ${OS[os].slice(3)}` : ''}. Спробуйте повну назву англійською.</p>
+        <p class="hint">${apps ? 'Або запустіть програму на ПК учня й відкрийте <b>📋 Процеси</b> на сторінці «Комп\'ютери»: там видно точну назву файлу. Допишіть рядок у список: <code>Назва | файл.exe |</code> для Windows, <code>Назва | | команда</code> для Linux.' : 'Або вставте сюди адресу сайту.'}</p>`; return;
+    }
+    const first = r.results.findIndex(o => o.exact && !o.have);
+    const line = (t, l) => l.length ? `<div class="small muted">${t}: <code>${esc(l[0])}</code>${l.length > 1 ? ` <span title="${esc(l.join('\n'))}">і ще ${l.length - 1} запасних</span>` : ''}</div>` : '';
+    box.innerHTML = `${err}<p>Знайдено варіантів: <b>${r.results.length}</b>. Позначте, що додати.</p>${r.results.map((o, i) => `<label class="g-cat aa-row"><input type="checkbox" data-i="${i}" ${i === first ? 'checked' : ''} ${o.have ? 'disabled' : ''}>
+      <span><b>${esc(o.name)}</b> <small class="muted">${esc(o.source)}</small>${o.have ? ' <small class="ok-text">✓ уже в списку</small>' : ''}
+      ${o.info ? `<div class="small">${esc(o.info)}</div>` : ''}${apps ? line('Windows', o.win) + line('Linux', o.linux) + (os === 'both' && !(o.win.length && o.linux.length) ? `<div class="small muted">Для ${o.win.length ? 'Linux' : 'Windows'} не знайдено</div>` : '') : `<div class="small">${esc(o.url)}</div>`}
+      ${o.blocked ? `<div class="small warn-text">⚠️ Зараз ${apps ? 'ця програма у списку заборонених: кіоск закриватиме її' : 'цей сайт заблоковано: він не відкриється'}. Спершу приберіть заборону.</div>` : ''}</span></label>`).join('')}
+      <div class="row"><button class="btn primary" id="aa-add"></button></div>
+      <p class="hint">${apps ? 'Кнопка з\'явиться в учня лише на тих ПК, де програму встановлено.' : 'Перевірте вікові обмеження сервісу: багато з них дозволені лише з 13 або 18 років.'}</p>`;
+    const sel = () => $$('[data-i]:checked', box).map(x => r.results[x.dataset.i]);
+    const count = () => { const n = sel().length; $('#aa-add', box).textContent = `➕ Додати до списку${n ? `: ${n}` : ''}`; $('#aa-add', box).disabled = !n; };
+    box.onchange = count; count();
+    $('#aa-add', box).onclick = e => busy(e.currentTarget, '⏳', async () => {
+      const x = await api('/finder/' + kind, { body: { items: sel() } });
+      m.close(); toast(x.changed.length ? 'Додано: ' + x.changed.map(c => c.name).join(', ') : 'Усе це вже є у списку', 'ok', 5000); done?.(x.changed);
+    });
+  }
+  if (query && !apps) go($('[data-os]', m.el)); else if (!query) q.focus();
+}
+
 // ---------- Диспетчер завдань ПК учня ----------
 export function processDialog(id, pc) {
   let timer = null, closed = false, procs = [];

@@ -13,6 +13,7 @@ const Sec = require('./security');
 const Backup = require('./backup');
 const Cleanup = require('./cleanup');
 const Guard = require('./guard');
+const Finder = require('./finder');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
 const Names = require('./names');
@@ -1445,6 +1446,15 @@ app.post('/api/guard/block', auth, teacher, h(req => {
   if (apps.length || sites.length) sendPolicy();
   return { apps, sites };
 }));
+// Знайти програму для практичних чи ШІ-сервіс за назвою і додати до списку (finder.js)
+const appsText = () => setting('allowed_apps_text', Apps.DEFAULT_APPS_TEXT), aiText = () => setting('ai_services_text', AI.DEFAULT_SERVICES_TEXT);
+app.get('/api/finder/apps', auth, teacher, ha(req => {
+  if (!['win', 'linux', 'both'].includes(req.query.os)) bad('Оберіть: Windows чи Linux');
+  return Finder.findApps(req.query.q, req.query.os, appsText(), setting('blocked_apps', []));
+}));
+app.get('/api/finder/ai', auth, teacher, ha(req => { const own = ownSites(); return Finder.findAi(req.query.q, aiText(), u => Guard.test(u, own).blocked); }));
+app.post('/api/finder/apps', auth, teacher, h(req => { const r = Finder.addApps(appsText(), req.body.items); if (r.changed.length) { setSetting('allowed_apps_text', r.text); sendPolicy(); } return { changed: r.changed.map(c => ({ ...c, line: Apps.plainText(c.line, Apps.APP_ICONS) })) }; }));
+app.post('/api/finder/ai', auth, teacher, h(req => { const r = Finder.addAi(aiText(), req.body.items); if (r.changed.length) setSetting('ai_services_text', r.text); return { changed: r.changed }; }));
 // Раз на тиждень сервер сам перевіряє списки й питає вчителя (нічого не додає без відповіді)
 async function guardWeekly() {
   if (!setting('guard_auto', true) || Date.now() - new Date(setting('guard_checked', 0) || 0) < 7 * 86400000 || lessonNow()) return;

@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const os = require('os');
 const HOSTNAME = os.hostname(); // ім'я комп'ютера в Windows / Linux
 const platform = require('./platform');
+if (platform.isWin) platform.setLinkReader(f => shell.readShortcutLink(f));
 const { io } = require('socket.io-client');
 
 /*

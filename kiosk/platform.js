@@ -209,7 +209,25 @@ function whereWin(exe) {
     if (m) { const p = m[1].trim().replace(/^"|"$/g, '').replace(/%([^%]+)%/g, (x, v) => process.env[v] ?? x); if (fs_.existsSync(p)) return p; }
   }
   const w = run('where', [exe]).split(/\r?\n/).find(Boolean);
-  return w ? w.trim() : null;
+  return w ? w.trim() : startMenu().get(exe.toLowerCase()) || null;
+}
+// Багато програм (GIMP, Blender, Audacity…) у реєстрі App Paths немає — шукаємо їх за ярликами меню «Пуск»
+let readLink = null, menu = null, menuAt = 0;
+const setLinkReader = fn => { readLink = fn; };   // main.js передає shell.readShortcutLink
+function startMenu() {
+  if (menu && Date.now() - menuAt < 60000) return menu;
+  menu = new Map(); menuAt = Date.now();
+  const scan = (dir, depth) => {
+    let l; try { l = fs_.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of l) {
+      const p = require('path').join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 4) scan(p, depth + 1); continue; }
+      if (!/\.lnk$/i.test(e.name) || /uninstall|видал/i.test(e.name)) continue;
+      try { const t = readLink(p).target, n = t.split(/[\\/]/).pop().toLowerCase(); if (/\.exe$/.test(n) && !menu.has(n) && fs_.existsSync(t)) menu.set(n, t); } catch { /* зіпсований ярлик */ }
+    }
+  };
+  if (readLink) for (const r of [process.env.ProgramData, process.env.APPDATA]) if (r) scan(r + '\\Microsoft\\Windows\\Start Menu\\Programs', 0);
+  return menu;
 }
 const appCache = new Map();
 /** Перша доступна на цьому ПК команда з переліку або null */
@@ -232,8 +250,8 @@ function launchApp(app, extraArgs = []) {
   const r = resolveApp(app);
   if (!r) return false;
   const { spawn } = require('child_process');
-  spawn(r.file, [...r.args, ...extraArgs], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  spawn(r.file, [...r.args, ...extraArgs], { detached: true, stdio: 'ignore', windowsHide: false, ...(isWin && /\\Program Files|\\AppData\\/i.test(r.file) ? { cwd: require('path').dirname(r.file) } : {}) }).unref();   // OBS та інші запускаються лише зі своєї папки
   return true;
 }
 
-module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, details, killByTeacher, parsePsJson, parsePsFull, kill, findBlocked, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, resolveApp, launchApp };
+module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, details, killByTeacher, parsePsJson, parsePsFull, kill, findBlocked, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, setLinkReader, resolveApp, launchApp };

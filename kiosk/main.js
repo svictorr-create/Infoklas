@@ -108,16 +108,17 @@ function createWindow() {
     const k = i.key.toLowerCase();
     if ((i.control && ['w', 'r', 'n', 't', 'p'].includes(k) && !i.shift) || k === 'f5' || k === 'f11' || k === 'f12' || (i.control && i.shift && k === 'i') || (i.alt && k === 'f4')) e.preventDefault();
   });
-  // Навігація лише в межах сервера школи
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:') && !url.startsWith(cfg.server || '#')) e.preventDefault(); });
+  // Навігація лише в межах сервера школи (порівнюємо адресу повністю, а не лише її початок)
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:') && !onServer(url)) e.preventDefault(); });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(cfg.server)) return { action: 'allow', overrideBrowserWindowOptions: { alwaysOnTop: layout !== 'work', autoHideMenuBar: true } };
+    if (onServer(url)) return { action: 'allow', overrideBrowserWindowOptions: { alwaysOnTop: layout !== 'work', autoHideMenuBar: true } };
     // Зовнішні посилання (матеріали уроку) — у вікні кіоску: браузери під час уроку заблоковані
     if (/^https?:/i.test(url) && !mustHoldFocus()) openUrlWindow({ id: 'ext', url });
     return { action: 'deny' };
   });
   win.once('ready-to-show', () => win.show());
 }
+const onServer = url => { try { return new URL(url).origin === new URL(cfg.server).origin; } catch { return false; } };
 const mustHoldFocus = () => locked || ['demo', 'screen', 'lock'].includes(labMode);
 
 function showLock() {
@@ -168,7 +169,8 @@ function applyLayout(l) {
 
 // ---------- Зв'язок з сервером ----------
 function connect() {
-  socket = io(cfg.server, { auth: { deviceKey: cfg.key, hostname: HOSTNAME, version: app.getVersion() }, transports: ['websocket', 'polling'], reconnection: true });
+  // counter — останній використаний офлайн-код: сервер більше його не прийме (функція — щоб значення було свіжим при перепідключенні)
+  socket = io(cfg.server, { auth: cb => cb({ deviceKey: cfg.key, hostname: HOSTNAME, version: app.getVersion(), counter: cfg.counter || 0 }), transports: ['websocket', 'polling'], reconnection: true });
   socket.on('connect', async () => {
     socket.emit('device:locked', locked);
     try {

@@ -2,6 +2,7 @@
 # Збирається сам після змін на main; постійне посилання для завантаження:
 #   https://github.com/svictorr-create/Infoklas/releases/download/installer/InfoKlas-Setup.exe
 name: Інсталятор сервера
+concurrency: { group: installer-release }
 on:
   workflow_dispatch:
   push:
@@ -37,15 +38,27 @@ jobs:
         with:
           name: infoklas-setup
           path: InfoKlas-Setup.exe
-      - name: Публікація (реліз «installer», файл InfoKlas-Setup.exe)
+      # Кожна версія — окремий реліз server-vВЕРСІЯ зі своєю датою. Реліз «installer» — для постійного посилання:
+      # його створюємо заново, щоб дата теж була свіжою (і лише після того, як версійний реліз уже є)
+      - name: Публікація в GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V=$(node -p "require('./package.json').version")
-          NOTES="Сервер ІнфоКлас $V ($(git show -s --format=%cs HEAD)). Завантажте InfoKlas-Setup.exe і запустіть — відкриється меню встановлення (1 — встановити). Потрібен інтернет (Node.js і залежності). Кіоск сервер завантажить сам."
-          if gh release view installer >/dev/null 2>&1; then
-            gh release upload installer InfoKlas-Setup.exe --clobber
-            gh release edit installer --title "Інсталятор сервера ІнфоКлас $V" --notes "$NOTES"
+          HOW="Завантажте InfoKlas-Setup.exe і запустіть — відкриється меню встановлення (1 — встановити, 2 — оновити). Потрібен інтернет (Node.js і залежності). Кіоск сервер завантажить сам."
+          CHANGES=$(git log -1 --format=%B | sed '/^Co-Authored-By:/d; /^Claude-Session:/d')
+          publish() {  # тег, назва, опис, latest
+            for i in 1 2 3 4 5; do
+              gh release create "$1" InfoKlas-Setup.exe --target "$GITHUB_SHA" --title "$2" --notes "$3" --latest="$4" && return 0
+              sleep 5
+              gh release delete "$1" --yes --cleanup-tag 2>/dev/null || true
+            done
+            return 1
+          }
+          if gh release view "server-v$V" >/dev/null 2>&1; then
+            gh release upload "server-v$V" InfoKlas-Setup.exe --clobber
           else
-            gh release create installer InfoKlas-Setup.exe --title "Інсталятор сервера ІнфоКлас $V" --notes "$NOTES" --latest
+            publish "server-v$V" "Сервер ІнфоКлас $V" "$HOW"$'\n\n'"$CHANGES" true
           fi
+          gh release delete installer --yes --cleanup-tag 2>/dev/null || true
+          publish installer "Інсталятор сервера ІнфоКлас $V (постійне посилання)" "Завжди найновіша версія, зараз — $V. $HOW" false

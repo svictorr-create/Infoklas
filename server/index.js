@@ -1591,7 +1591,7 @@ async function gh(p, ttl = 10 * 60000) {
 }
 // Останній кіоск з GitHub Releases (тег kiosk-vX.Y.Z; збирає GitHub Actions «Збірка кіоску»)
 async function latestKiosk() {
-  const rel = (await gh('/releases?per_page=20')).find(r => /^kiosk-v\d/.test(r.tag_name) && !r.draft);
+  const rel = (await gh('/releases?per_page=100')).find(r => /^kiosk-v\d/.test(r.tag_name) && !r.draft);
   if (!rel) return null;
   const exe = rel.assets.find(a => /\.exe$/i.test(a.name));
   return { version: rel.tag_name.replace(/^kiosk-v/, ''), exe: exe && { name: exe.name, url: exe.browser_download_url, size: exe.size }, date: rel.published_at };
@@ -1925,6 +1925,9 @@ io.on('connection', socket => {
     const host = String(socket.handshake.auth?.hostname || '').slice(0, 64);
     const kver = String(socket.handshake.auth?.version || '').slice(0, 20);
     run('UPDATE devices SET last_seen=CURRENT_TIMESTAMP, name=COALESCE(NULLIF(?, \'\'), name), kiosk_version=COALESCE(NULLIF(?, \'\'), kiosk_version), ip=? WHERE id=?', host, kver, socketIp(socket), d.id);
+    // офлайн-коди, використані на ПК без зв'язку, більше не діють
+    const used = Math.floor(+socket.handshake.auth?.counter) || 0;
+    if (used > 0) run('UPDATE devices SET hotp_used=MAX(hotp_used, MIN(hotp_counter, ?)) WHERE id=?', used, d.id);
     io.to('teacher').emit('devices:changed');
     socket.on('disconnect', () => {
       if (deviceSockets.get(d.id) === socket.id) deviceSockets.delete(d.id);

@@ -1347,7 +1347,7 @@ async function updateCard(box, fresh) {
           : '<p class="hint">Цей сервер працює не на Windows — оновіть вручну: <code>git pull && npm ci --omit=dev</code> і перезапустіть службу.</p>'}</div>`
       : L ? '<p class="ok-text">✓ У вас найновіша версія.</p>' : ''}
     ${u.status?.state === 'failed' ? `<div class="warn-text">⚠️ Останнє оновлення не вдалося: ${esc(u.status.message || '')}</div>${u.log ? `<details><summary>Журнал оновлення</summary><pre class="cmd small">${esc(u.log)}</pre></details>` : ''}` : ''}
-    <label class="switch"><input type="checkbox" id="upd-auto" ${u.auto_update ? 'checked' : ''}> <b>Автооновлення</b> — оновлювати сервер і кіоски самостійно</label>
+    <label class="switch"><input type="checkbox" id="upd-auto" ${u.auto_update ? 'checked' : ''}> <b>Автооновлення</b> — система сама встановлює нові версії сервера й кіосків</label>
     <p class="hint">${u.auto_update ? 'Сервер оновлюється сам увечері (після 17:00), коли немає уроку; кіоски — коли немає уроку або при наступному ввімкненні ПК.' : 'Вимкнено: коли з\'явиться нова версія, ви отримаєте сповіщення з її номером і питанням, чи оновлювати.'}</p>
     <div class="row"><button class="btn sm ghost" id="upd-chk">🔍 Перевірити зараз</button><a class="btn sm ghost" href="#/devices">💻 Оновлення кіосків — «Комп'ютери»</a></div>`;
   $('#upd-chk', box).onclick = () => { box.querySelector('p').textContent = 'Перевірка…'; updateCard(box, true); };

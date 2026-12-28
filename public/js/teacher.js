@@ -255,12 +255,12 @@ async function studentProfile(id) {
     <div class="legend">${Object.entries(counts).map(([k, n]) => `<span><span class="st ${STATES[k].cls}">${STATES[k].icon}</span> ${STATES[k].label}: <b>${n}</b></span>`).join('')}</div>
     <div class="grid2">
       <section class="card"><h3>Уроки</h3><table class="tbl compact">${d.lessons.map(l => `<tr><td><span class="st ${STATES[l.status?.state || 'none'].cls}">${STATES[l.status?.state || 'none'].icon}</span></td>
-        <td><a href="#" data-cell="${l.id}">${esc(l.title)}</a></td><td class="muted">${l.notes_read ? `<span title="Конспект прочитано ${fmtDate(l.notes_read, true)}">📖</span> ` : ''}${l.status?.total ? `сам ${l.status.self}, у групі ${l.status.group} / ${l.status.total}` : ''}${l.status?.home ? ' · 🏠' : ''}${d.notes.some(n => n.lesson_id === l.id) ? ' · 📝' : ''}</td></tr>`).join('')}</table></section>
+        <td><a href="#" data-cell="${l.id}">${esc(l.title)}</a></td><td class="muted">${l.notes_read ? `<span title="Конспект прочитано ${fmtDate(l.notes_read, true)}">📖</span> ` : ''}${l.status?.total ? `самостійно ${l.status.self}, у групі ${l.status.group} / ${l.status.total}` : ''}${l.status?.home ? ' · 🏠' : ''}${d.notes.some(n => n.lesson_id === l.id) ? ' · 📝' : ''}</td></tr>`).join('')}</table></section>
       ${d.violations.length ? `<section class="card"><h3>⚠️ Порушення на уроках (${d.violations.length})</h3><div class="viol-list">${d.violations.map(v => `<div class="viol-row"><div><a href="#/live/${v.session_id}">${fmtDate(v.date)} · ${esc(v.lesson_title || 'урок')}</a> · ПК ${v.pc ?? '—'}<div class="small">${esc(violWhat(v))}${v.count > 1 ? ` ×${v.count}` : ''}</div></div></div>`).join('')}</div></section>` : ''}
       <section class="card"><h3>📝 Нотатки вчителя</h3>${d.notes.map(n => `<div class="note-item"><a href="#" data-cell="${n.lesson_id}"><b>${esc(n.lesson_title || 'Урок')}</b></a> <small class="muted">${fmtDate(n.updated_at, true)}</small><div class="note-text">${esc(n.text)}</div></div>`).join('') || '<p class="muted">Поки немає. Нотатку можна записати на уроці (клік по учню) або в журналі (клік по клітинці).</p>'}</section>
       <section class="card"><h3>Оцінки</h3>${d.grades.map(g => `<div class="grade-row"><span class="grade">${esc(g.value)}</span> ${esc(g.kind)} ${g.lesson_title ? '— ' + esc(g.lesson_title) : ''} <small class="muted">${fmtDate(g.created_at)} ${esc(g.comment)}</small></div>`).join('') || '<p class="muted">немає</p>'}</section>
-      <section class="card"><h3>Відвідування</h3><table class="tbl compact">${d.attendance.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.title || '')}</td><td>${{ present: '✅ був', late: '⏰ запізнився', absent: '❌ відсутній' }[a.status]}</td></tr>`).join('') || '<tr><td class="muted">немає записів</td></tr>'}</table></section>
-      <section class="card"><h3>Де сидів і з ким</h3><table class="tbl compact">${d.seats.map(s => `<tr><td>${fmtDate(s.date)}</td><td>ПК ${s.computer_no}</td><td>${s.was_driver ? '⌨️ за клавіатурою' : '🧭 штурман'}</td><td class="muted">${esc(s.mates || 'сам')}</td></tr>`).join('') || '<tr><td class="muted">немає</td></tr>'}</table></section>
+      <section class="card"><h3>Відвідування</h3><table class="tbl compact">${d.attendance.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.title || '')}</td><td>${{ present: '✅ на уроці', late: '⏰ запізнення', absent: '❌ відсутність' }[a.status]}</td></tr>`).join('') || '<tr><td class="muted">немає записів</td></tr>'}</table></section>
+      <section class="card"><h3>Місця за ПК і сусіди</h3><table class="tbl compact">${d.seats.map(s => `<tr><td>${fmtDate(s.date)}</td><td>ПК ${s.computer_no}</td><td>${s.was_driver ? '⌨️ за клавіатурою' : '🧭 штурман'}</td><td class="muted">${esc(s.mates || 'сам')}</td></tr>`).join('') || '<tr><td class="muted">немає</td></tr>'}</table></section>
       <section class="card"><h3>Входи в систему</h3><table class="tbl compact">${d.logins.map(l => `<tr><td>${fmtDate(l.at, true)}</td><td>${l.place === 'home' ? '🏠 вдома' : '🏫 ПК ' + l.computer_no + (l.host ? ' · ' + esc(l.host) : '')}</td><td class="muted">${esc(l.client)} ${esc(l.ip || '')}</td></tr>`).join('')}</table></section>
     </div>`, '#/');
   $('#prog').onclick = () => {
@@ -285,7 +285,7 @@ async function folderPage(id, lessonId) {
     <div class="page-head"><h1>📂 Папка учня: ${esc(d.student.name)}</h1>
       ${lessons.length ? `<a class="btn" href="/api/students/${d.student.id}/folder.zip">⬇ Уся папка (ZIP)</a>` : ''}</div>
     <p class="folder-path">📁 Документи › InfoKlas › ${esc(d.student.name)}</p>
-    <p class="hint">Копія папки з комп'ютера учня: кіоск надсилає нові та змінені файли щохвилини під час уроку і коли учень натискає «Я закінчив».
+    <p class="hint">Копія папки з комп'ютера учня: кіоск надсилає нові та змінені файли щохвилини під час уроку і коли учень натискає «Роботу виконано».
       ${d.last_sync ? `Останнє оновлення: <b>${fmtDate(d.last_sync, true)}</b>.` : ''} Учні вдома надсилають файли через сайт.</p>
     ${lessons.length ? lessons.map(L => `
       <section class="card folder-lesson ${L.lesson_id === +lessonId ? 'hl' : ''}">
@@ -629,11 +629,11 @@ async function livePage(id) {
     }
     $('#grid').innerHTML = html;
     const uns = L.students.filter(st => !st.seat && st.att !== 'absent');
-    $('#unseated').innerHTML = `<div class="unseated" data-pc="0"><b>Не розсаджені:</b> ${uns.map(st => chip(st)).join('') || '<span class="muted">усі на місцях</span>'}</div>`;
+    $('#unseated').innerHTML = `<div class="unseated" data-pc="0"><b>Без місця за ПК:</b> ${uns.map(st => chip(st)).join('') || '<span class="muted">усі на місцях</span>'}</div>`;
 
     // --- Присутність ---
     $('#att').innerHTML = L.students.map(st => `<div class="att-row"><span>${st.online ? '<span class="dot on"></span>' : '<span class="dot"></span>'} ${esc(st.name)}</span>
-      <span class="seg" data-sid="${st.id}">${[['present', '✅'], ['late', '⏰'], ['absent', '❌']].map(([v, i]) => `<button data-v="${v}" class="${st.att === v ? 'on' : ''}" title="${{ present: 'присутній', late: 'запізнився', absent: 'відсутній' }[v]}">${i}</button>`).join('')}</span></div>`).join('');
+      <span class="seg" data-sid="${st.id}">${[['present', '✅'], ['late', '⏰'], ['absent', '❌']].map(([v, i]) => `<button data-v="${v}" class="${st.att === v ? 'on' : ''}" title="${{ present: 'на уроці', late: 'запізнення', absent: 'відсутність' }[v]}">${i}</button>`).join('')}</span></div>`).join('');
 
     // --- Запитання ---
     const open = L.help.filter(h => h.status === 'open');
@@ -687,7 +687,7 @@ async function livePage(id) {
     $$('[data-closelink]').forEach(b => b.onclick = async () => { await api(`/sessions/${id}/close-url`, { body: { link_id: b.dataset.closelink ? +b.dataset.closelink : null } }); toast('Закрито на ПК учнів'); refresh(); });
     $$('.fin-row').forEach(f => f.onclick = () => {
       const x = L.finishes.find(y => y.id === +f.dataset.f);
-      modal(`<h3>${esc(x.name)} — завершив(ла)</h3>${filesHtml(x.files)}${x.file ? `<img src="${esc(x.file)}" class="shot-full">` : ''}${x.text ? `<p>Рефлексія: «${esc(x.text)}»</p>` : ''}`, { wide: true });
+      modal(`<h3>${esc(x.name)} — роботу завершено</h3>${filesHtml(x.files)}${x.file ? `<img src="${esc(x.file)}" class="shot-full">` : ''}${x.text ? `<p>Рефлексія: «${esc(x.text)}»</p>` : ''}`, { wide: true });
       put(`/submissions/${x.id}/seen`, {});
     });
   }
@@ -729,14 +729,14 @@ async function livePage(id) {
     const st = L.students.find(x => x.id === sid);
     const done = new Map(st.steps.map(p => [p.step_id, p.via]));
     const m = modal(`<h3>${esc(st.name)}</h3>
-      <p>${st.seat ? `ПК ${st.seat.computer_no} · ${st.seat.role === 'driver' ? '⌨️ за клавіатурою' : '🧭 штурман'}` : 'не розсаджений'} ${st.online ? '· 🟢 онлайн' : ''}</p>
+      <p>${st.seat ? `ПК ${st.seat.computer_no} · ${st.seat.role === 'driver' ? '⌨️ за клавіатурою' : '🧭 штурман'}` : 'без місця за ПК'} ${st.online ? '· 🟢 онлайн' : ''}</p>
       <div class="row wrap"><label class="inline">Посадити за ПК <select id="mvpc"><option value="">—</option>${Array.from({ length: L.computers }, (_, k) => `<option value="${k + 1}" ${st.seat?.computer_no === k + 1 ? 'selected' : ''}>${k + 1}</option>`).join('')}</select></label></div>
       <div class="row wrap">${st.seat ? `<button class="btn" id="drv">⌨️ Зробити водієм</button><button class="btn ghost" id="uns">Зняти з ПК</button>` : ''}
         <a class="btn ghost" href="#/student/${st.id}">Профіль</a><a class="btn ghost" href="#/folder/${st.id}/${L.lesson?.id || ''}">📂 Папка учня</a></div>
       <h4>Кроки</h4><ol class="steps-mini">${(L.lesson?.steps || []).map(s => `<li class="${done.has(s.id) ? 'ok' : ''}">${done.get(s.id) === 'self' ? '✋' : done.get(s.id) === 'group' ? '👥' : '·'} ${esc(plainText(s.text).slice(0, 70))}</li>`).join('')}</ol>
       <h4>Вміння за цей урок</h4>
       <div class="row"><button class="btn" data-m="1">⭐ Вміє</button><button class="btn" data-m="0">⚠️ Не вміє</button><button class="btn ghost" data-m="">скинути</button></div>
-      <p class="hint">Перевірка: попросіть учня показати/пояснити крок. Це найточніший спосіб дізнатися, хто вміє, а хто лише спостерігав.</p>
+      <p class="hint">Перевірка: попросіть учня показати/пояснити крок. Це найточніший спосіб дізнатися, хто вміє, а хто лише спостерігає.</p>
       ${L.lesson ? noteBox(st.note) : ''}`, { onClose: () => m.el.__saveNote?.() });
     if (L.lesson) bindNote(m.el, sid, L.lesson.id, n => { st.note = n; draw(); });
     $('#mvpc', m.el).onchange = async e => {
@@ -790,7 +790,7 @@ async function livePage(id) {
         <p>Присутні: <b>${present}</b> з ${L.students.length} · здали роботу: <b>${finished}</b> · зараз у системі: <b>${online}</b></p>
         <label class="switch"><input type="checkbox" id="endclose" checked> <b>Закрити сесії учнів на ПК класу</b></label>
         <p class="hint">Кожен ПК надішле вчителю останню версію файлів з робочої папки учня, після чого учні вийдуть із системи. Виконані кроки, позначки й оцінки вже збережено. Наступний клас входить з чистого екрана. Сесії вдома не закриваються.</p>
-        <p class="muted">Хто не відмічений — буде записаний як відсутній.${L.closeKiosk ? ' Кіоски після цього закриються (або заблокуються, якщо стартували автоматично в записі учня).' : ''}</p>
+        <p class="muted">Кого не відмічено — отримає позначку «відсутність».${L.closeKiosk ? ' Кіоски після цього закриються (або заблокуються, якщо стартували автоматично в записі учня).' : ''}</p>
         <div class="row"><button class="btn primary big" id="endgo">🏁 Завершити урок</button><button class="btn ghost" id="endno">Скасувати</button></div>`);
       $('#endno', m.el).onclick = m.close;
       $('#endgo', m.el).onclick = async () => {
@@ -929,7 +929,7 @@ async function livePage(id) {
   }
 
   draw();
-  const offs = [listen('live', refresh), listen('focusAlert', e => toast(`⚠️ ${e.detail.name} залишив(ла) вікно демонстрації`, 'err'))];
+  const offs = [listen('live', refresh), listen('focusAlert', e => toast(`⚠️ ${e.detail.name}: вихід з вікна демонстрації`, 'err'))];
   onLeave(() => { offs.forEach(f => f()); stopKeys(); });
 }
 
@@ -975,14 +975,14 @@ async function journalPage(classId) {
       <button class="btn" id="nzx">📤 Оцінки для НЗ</button><button class="btn" id="csv">⬇ CSV</button></div></div>
     <div class="legend">${Object.values(STATES).map(s => `<span><span class="st ${s.cls}">${s.icon}</span> ${s.label}</span>`).join('')}</div>
     <div class="journal-wrap"><table class="journal">
-      <thead><tr><th rowspan="2" class="sticky">Учень</th>${units.map(u => `<th colspan="${u.n}" class="unit-th">${esc(u.name)}</th>`).join('')}<th rowspan="2" title="Скільки разів був за клавіатурою / скільки уроків розсаджений">⌨️</th><th rowspan="2">Сер.</th></tr>
+      <thead><tr><th rowspan="2" class="sticky">Учень</th>${units.map(u => `<th colspan="${u.n}" class="unit-th">${esc(u.name)}</th>`).join('')}<th rowspan="2" title="Скільки разів за клавіатурою / скільки уроків з місцем за ПК">⌨️</th><th rowspan="2">Сер.</th></tr>
       <tr>${J.lessons.map((l, i) => `<th class="lth" title="${esc(l.title)}"><div>${i + 1}. ${esc(l.title)}</div>
         <small>${(sessByLesson[l.id] || []).map(s => s.status === 'cancelled' ? `<span title="${esc(s.cancel_reason || '')}">🚨${fmtDate(s.date).slice(0, 5)}</span>` : fmtDate(s.date).slice(0, 5)).join(' ')}</small></th>`).join('')}</tr></thead>
       <tbody>${J.students.map(st => {
         const gr = Object.values(J.grades[st.id] || {}).flat().map(g => parseFloat(g.value)).filter(x => !isNaN(x));
         return `<tr><td class="sticky"><a href="#/student/${st.id}">${esc(st.name)}</a>${st.course_id || (st.study_form && st.study_form !== 'class') ? ` <span class="prog-ind sm" title="${esc((st.course_title ? 'Індивідуальна програма: ' + st.course_title : 'Програма класу') + (st.study_form && st.study_form !== 'class' ? ' · форма: ' + FORMS[st.study_form] : '') + (st.course_id ? ' — оцінки за неї в профілі учня' : ''))}">👤</span>` : ''} <a class="folder-link" href="#/folder/${st.id}" title="Папка учня — документи з його комп'ютера">📂</a></td>
         ${J.lessons.map(l => { const c = J.cells[st.id][l.id]; const S = STATES[c.state]; const g = (J.grades[st.id]?.[l.id] || []);
-          return `<td class="cell ${S.cls}" data-s="${st.id}" data-l="${l.id}" title="${esc(S.label)}${c.total ? ` · сам ${c.self}, у групі ${c.group} з ${c.total}` : ''}">${S.icon}${c.home ? '<sup>🏠</sup>' : ''}${c.files?.length ? '<sup title="Є файли">📎</sup>' : ''}${J.notes?.[st.id]?.[l.id] ? `<sup class="note-mark" title="${esc(J.notes[st.id][l.id].text)}">📝</sup>` : ''}${g.length ? `<b class="g">${g.map(x => esc(x.value)).join(',')}</b>` : ''}</td>`; }).join('')}
+          return `<td class="cell ${S.cls}" data-s="${st.id}" data-l="${l.id}" title="${esc(S.label)}${c.total ? ` · самостійно ${c.self}, у групі ${c.group} з ${c.total}` : ''}">${S.icon}${c.home ? '<sup>🏠</sup>' : ''}${c.files?.length ? '<sup title="Є файли">📎</sup>' : ''}${J.notes?.[st.id]?.[l.id] ? `<sup class="note-mark" title="${esc(J.notes[st.id][l.id].text)}">📝</sup>` : ''}${g.length ? `<b class="g">${g.map(x => esc(x.value)).join(',')}</b>` : ''}</td>`; }).join('')}
         <td class="muted">${st.driver}/${st.seated}</td><td><b>${gr.length ? (gr.reduce((a, b) => a + b, 0) / gr.length).toFixed(1) : ''}</b></td></tr>`; }).join('')}</tbody>
     </table></div>
     <p class="hint">Клікніть клітинку, щоб побачити деталі (кроки, скриншот, самооцінку), підтвердити вміння, поставити оцінку чи записати 📝 нотатку.</p>`, '#/journal');
@@ -1097,7 +1097,7 @@ function cellDialog(st, l, c, grades, after, classId, note, onNote) {
   const sa = c.self_assess ? Object.entries(c.self_assess) : [];
   const m = modal(`<h3>${esc(st.name)} — ${esc(l.title)}</h3>
     <p><span class="st ${STATES[c.state].cls}">${STATES[c.state].icon}</span> ${STATES[c.state].label}</p>
-    ${c.total ? `<p>Кроки: ✋ сам <b>${c.self}</b>, 👥 у групі <b>${c.group}</b> з ${c.total}${c.home ? ` · 🏠 вдома: ${c.home}` : ''}</p>` : ''}
+    ${c.total ? `<p>Кроки: ✋ самостійно <b>${c.self}</b>, 👥 у групі <b>${c.group}</b> з ${c.total}${c.home ? ` · 🏠 вдома: ${c.home}` : ''}</p>` : ''}
     ${c.finished_at ? `<p>Здано: ${fmtDate(c.finished_at, true)}</p>` : ''}
     ${c.files?.length ? `<p><b>Файли роботи:</b></p>${filesHtml(c.files)}` : ''}
     <p><a class="btn sm" href="#/folder/${st.id}/${l.id}">📂 Відкрити папку учня (цей урок)</a></p>
@@ -1116,7 +1116,7 @@ function cellDialog(st, l, c, grades, after, classId, note, onNote) {
   bindNote(m.el, st.id, l.id, onNote);
   $$('[data-m]', m.el).forEach(b => b.onclick = async () => { await put('/mastery', { student_id: st.id, lesson_id: l.id, mastery: b.dataset.m === '' ? null : +b.dataset.m }); m.close(); after(); });
   $$('[data-dg]', m.el).forEach(b => b.onclick = async () => { await del('/grades/' + b.dataset.dg); m.close(); after(); });
-  $('#ag', m.el).onclick = async () => { await api('/grades', { body: { student_id: st.id, lesson_id: l.id, value: $('#gv', m.el).value, kind: $('#gk', m.el).value, comment: $('#gc', m.el).value } }); toast('Оцінку виставлено, учень отримав сповіщення'); m.close(); after(); };
+  $('#ag', m.el).onclick = async () => { await api('/grades', { body: { student_id: st.id, lesson_id: l.id, value: $('#gv', m.el).value, kind: $('#gk', m.el).value, comment: $('#gc', m.el).value } }); toast('Оцінку виставлено, учневі надіслано сповіщення'); m.close(); after(); };
 }
 
 // =====================================================================

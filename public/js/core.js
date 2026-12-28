@@ -153,14 +153,14 @@ export function fmtDate(s, withTime = false) {
 // ---------- Статуси уроку (спільна легенда) ----------
 export const STATES = {
   mastered: { icon: '⭐', label: 'Вміє (підтверджено вчителем)', cls: 'st-mastered' },
-  done_self: { icon: '✋', label: 'Виконав сам', cls: 'st-self' },
-  done_group: { icon: '👥', label: 'Виконав у групі (спостерігав)', cls: 'st-group' },
-  partial: { icon: '◐', label: 'Виконав частково', cls: 'st-partial' },
+  done_self: { icon: '✋', label: 'Виконано самостійно', cls: 'st-self' },
+  done_group: { icon: '👥', label: 'Виконано в групі (спостереження)', cls: 'st-group' },
+  partial: { icon: '◐', label: 'Виконано частково', cls: 'st-partial' },
   struggling: { icon: '⚠️', label: 'Потрібна допомога', cls: 'st-struggling' },
-  idle: { icon: '💤', label: 'Був на уроці, але не працював', cls: 'st-idle' },
-  missed: { icon: '✗', label: 'Пропустив урок', cls: 'st-missed' },
+  idle: { icon: '💤', label: 'На уроці, але роботу не розпочато', cls: 'st-idle' },
+  missed: { icon: '✗', label: 'Урок пропущено', cls: 'st-missed' },
   cancelled: { icon: '🚨', label: 'Урок не відбувся', cls: 'st-cancelled' },
-  none: { icon: '·', label: 'Ще не починав', cls: 'st-none' },
+  none: { icon: '·', label: 'Ще не розпочато', cls: 'st-none' },
 };
 
 // ---------- Маршрутизатор ----------

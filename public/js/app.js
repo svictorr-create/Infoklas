@@ -79,7 +79,7 @@ async function loginPage(mode) {
         <button class="btn big primary">Увійти</button>
         ${pc && info.active === false && mode !== 'password' ? '<p class="hint">Вхід за PIN-кодами з\'явиться, коли вчитель почне урок.</p>' : ''}
         ${pc && mode === 'password' ? '<p><a href="#" id="topin">🔢 Увійти за PIN-кодами</a></p>' : ''}
-        <p class="hint">Забув пароль? Підійди до вчителя — він видасть новий.</p>
+        <p class="hint">Немає пароля чи не пам\'ятаєш його? Попроси у вчителя новий.</p>
         <p><a href="#" id="lhelp">📘 Як увійти?</a></p>
       </form>
     </div>`;
@@ -117,7 +117,7 @@ function pinLogin(pc, info, headHtml) {
         <div id="pins"></div>
         <div id="perr" class="pin-err"></div>
         <button class="btn big primary" id="pgo" disabled>Увійти</button>
-        <p class="hint">PIN — 4 цифри з твоєї картки. Кожен вводить <b>свій</b> PIN сам.</p>
+        <p class="hint">PIN — 4 цифри з твоєї картки. Кожен і кожна вводить <b>свій</b> PIN самостійно.</p>
         <p><a href="#" id="topw">Увійти з логіном і паролем</a></p>
         <p><a href="#" id="lhelp">📘 Як увійти?</a></p>
       </form>

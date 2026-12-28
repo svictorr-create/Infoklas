@@ -57,7 +57,7 @@ export function onStudentSocket(s) {
   });
   s.on('help:answered', ({ step_id, explanation }) => {
     beep();
-    toast('💡 Вчитель надіслав пояснення!', 'info', 8000);
+    toast('💡 Надійшло пояснення від вчителя!', 'info', 8000);
     const st = cur?.steps.find(x => x.id === step_id);
     if (st) { st.explanations = (st.explanations || 0) + 1; drawSteps(); }
     showAnswer(step_id, explanation);
@@ -65,10 +65,10 @@ export function onStudentSocket(s) {
   // Вчитель відкриває посилання на всіх ПК (тест тощо)
   s.on('open:url', d => {
     if (d.pcs && !d.pcs.includes(+state.pc)) return;
-    if (state.kiosk?.openUrl) { state.kiosk.openUrl(d); toast('🔗 Вчитель відкрив: ' + (d.title || d.url), 'info', 5000); return; }
+    if (state.kiosk?.openUrl) { state.kiosk.openUrl(d); toast('🔗 Посилання від вчителя: ' + (d.title || d.url), 'info', 5000); return; }
     const w = window.open(d.url, '_blank');
-    if (w) { try { w.opener = null; } catch {} toast('🔗 Вчитель відкрив посилання в новій вкладці', 'info'); return; }
-    const m = modal(`<h3>🔗 Вчитель надіслав посилання</h3>${d.title ? `<p><b>${esc(d.title)}</b></p>` : ''}
+    if (w) { try { w.opener = null; } catch {} toast('🔗 Посилання від вчителя відкрито в новій вкладці', 'info'); return; }
+    const m = modal(`<h3>🔗 Посилання від вчителя</h3>${d.title ? `<p><b>${esc(d.title)}</b></p>` : ''}
       <p class="muted" style="word-break:break-all">${esc(d.url)}</p>
       <a class="btn big primary" href="${esc(d.url)}" target="_blank" rel="noopener" id="go-url">Відкрити →</a>`);
     $('#go-url', m.el).onclick = () => setTimeout(m.close, 100);
@@ -77,7 +77,7 @@ export function onStudentSocket(s) {
   // Вчитель надіслав файли для роботи — копіюємо в робочу папку
   s.on('files:new', async d => {
     beep();
-    toast(`📂 Вчитель надіслав файли: ${d.names.join(', ')}`, 'info', 7000);
+    toast(`📂 Нові файли від вчителя: ${d.names.join(', ')}`, 'info', 7000);
     if (cur?.id === d.lesson_id) { await reloadLesson(); await prepareFolder(); drawWork(); }
   });
   s.on('explanation:new', ({ lesson_id, step_id }) => {
@@ -126,7 +126,7 @@ async function homePage() {
       </section>
       <section class="card ${d.debts.length ? 'warn' : ''}">
         <h3>🎯 Треба наздогнати</h3>
-        ${d.debts.length ? '<ul class="debts">' + d.debts.map(id => { const l = all.find(x => x.id === id); return `<li><a href="#/lesson/${id}">${stateBadge(l.status)} ${esc(l.title)}</a> <small class="muted">${l.status.state === 'done_group' ? 'виконав у групі — спробуй сам' : esc(STATES[l.status.state].label)}</small></li>`; }).join('') + '</ul><p class="hint">Пропустив урок чи урок зірвала тривога? Виконай практичну вдома — вона зарахується.</p>'
+        ${d.debts.length ? '<ul class="debts">' + d.debts.map(id => { const l = all.find(x => x.id === id); return `<li><a href="#/lesson/${id}">${stateBadge(l.status)} ${esc(l.title)}</a> <small class="muted">${l.status.state === 'done_group' ? 'виконано в групі — спробуй самостійно' : esc(STATES[l.status.state].label)}</small></li>`; }).join('') + '</ul><p class="hint">Урок пропущено чи зірвано через тривогу? Виконай практичну вдома — вона зарахується.</p>'
     : '<p class="ok-text">Усе виконано — так тримати! 🎉</p>'}
       </section>
     </div>
@@ -179,7 +179,7 @@ async function lessonPage(id) {
       ${l.notes_files?.length ? `<div class="notes-files">${l.notes_files.map(m => `<button class="btn notes-file" data-nf="${m.id}">${notesIcon(m)} ${esc(m.title)}</button>`).join('')}</div>` : ''}
       ${l.theory ? `<div class="theory" id="theory">${md(l.theory)}</div>` : ''}
       <div class="row wrap notes-actions">
-        <button class="btn ${l.notes_read ? '' : 'primary'}" id="nread">${l.notes_read ? '✓ Конспект прочитано' : '✅ Я прочитав(ла) конспект'}</button>
+        <button class="btn ${l.notes_read ? '' : 'primary'}" id="nread">${l.notes_read ? '✓ Конспект прочитано' : '✅ Конспект прочитано'}</button>
         ${l.check?.length ? `<button class="btn" id="ncheck">🧠 Перевір себе (${l.check.length})</button>` : ''}
         ${l.theory && !state.kiosk ? '<button class="btn ghost" id="nprint">🖨 Друк</button>' : ''}</div>
       <div id="checkbox"></div></details>` : ''}
@@ -209,7 +209,7 @@ async function lessonPage(id) {
     const read = !l.notes_read;
     await api(`/lessons/${l.id}/notes-read`, { body: { read } });
     l.notes_read = read ? new Date().toISOString() : null;
-    $('#nread').textContent = read ? '✓ Конспект прочитано' : '✅ Я прочитав(ла) конспект';
+    $('#nread').textContent = read ? '✓ Конспект прочитано' : '✅ Конспект прочитано';
     $('#nread').classList.toggle('primary', !read);
     if (read) toast('Чудово! Тепер виконай практичну роботу 💪' + (l.check?.length ? ' Або спершу перевір себе 🧠' : ''), 'ok', 5000);
   });
@@ -232,7 +232,7 @@ async function lessonPage(id) {
   let sync = null;
   if (state.kiosk?.folder) {
     prepareFolder().then(drawWork).catch(e => console.warn(e));
-    // Автосинхронізація: вчитель бачить актуальні документи учня ще до «Я закінчив»
+    // Автосинхронізація: вчитель бачить актуальні документи учня ще до «Роботу виконано»
     sync = setInterval(() => { if (cur?.id === l.id) sendFolderResults('quiet').then(n => n && drawWork()).catch(() => {}); }, 60000);
   }
   onLeave(() => { cur = null; if (sync) clearInterval(sync); });
@@ -243,7 +243,7 @@ function selfCheck(l) {
   const show = () => {
     if (i >= l.check.length) {
       box.innerHTML = `<div class="check-q"><h4>${right === l.check.length ? '🎉' : right >= l.check.length / 2 ? '👍' : '📖'} Правильно: ${right} з ${l.check.length}</h4>
-        <p>${right === l.check.length ? 'Ти добре зрозумів(ла) тему!' : 'Перечитай конспект ще раз — і спробуй знову.'}</p><button class="btn" id="cagain">🔄 Ще раз</button></div>`;
+        <p>${right === l.check.length ? 'Тему засвоєно добре!' : 'Перечитай конспект ще раз — і спробуй знову.'}</p><button class="btn" id="cagain">🔄 Ще раз</button></div>`;
       $('#cagain').onclick = () => { i = 0; right = 0; show(); };
       return;
     }
@@ -373,7 +373,7 @@ async function helpPopup(stepId) {
           <small>${e.votes ? `★ ${(+e.avg).toFixed(1)} (${e.votes})` : 'ще без оцінок'} · ${fmtDate(e.created_at)}</small></div></div>`).join('')}</div>`
     : '<p class="muted">До цього кроку ще немає пояснень. Запитай вчителя — він відповість прямо сюди.</p>'}
     <div class="ask">
-      ${open ? `<p class="wait">⏳ Ти вже запитав${open.question ? ': «' + esc(open.question) + '»' : ''}. Вчитель скоро відповість — пояснення з'явиться тут.</p>` : `
+      ${open ? `<p class="wait">⏳ Запитання вже надіслано${open.question ? ': «' + esc(open.question) + '»' : ''}. Вчитель скоро відповість — пояснення з'явиться тут.</p>` : `
       <b>Все одно незрозуміло?</b>
       <textarea id="q" rows="2" placeholder="Що саме незрозуміло? (необов'язково)"></textarea>
       <button class="btn primary" id="ask">🙋 Запитати вчителя</button>`}
@@ -471,7 +471,7 @@ function drawWork() {
     ${mine.length ? `<div class="files">${mine.map(f => `<span class="file ${f.submission_id ? 'done' : ''}">${f.submission_id ? '✅' : '📤'} <a href="/api/files/${f.id}">${esc(f.name)}</a> <small>${fmtSize(f.size)}${f.author !== state.user.name ? ' · ' + esc(f.author) : ''}</small>
       ${!f.submission_id && f.author === state.user.name ? `<button class="x" data-delfile="${f.id}" title="Прибрати">✕</button>` : ''}</span>`).join('')}</div>` : ''}
     ${kiosk ? `<div class="row wrap"><button class="btn" id="send-folder">📤 Надіслати нові файли з папки</button></div>
-      <p class="hint">Зберігай свою роботу <b>у цю папку</b> (Файл → Зберегти як → Документи › InfoKlas). Вчитель бачить твою папку: файли надсилаються самі щохвилини і коли ти натиснеш «Я закінчив».</p>`
+      <p class="hint">Зберігай свою роботу <b>у цю папку</b> (Файл → Зберегти як → Документи › InfoKlas). Вчитель бачить твою папку: файли надсилаються самі щохвилини і коли ти натиснеш «Роботу виконано».</p>`
     : `<form id="up-form" class="row wrap"><input type="file" name="files" multiple required><button class="btn">📤 Надіслати вчителю</button></form>
       <p class="hint">Працюєш вдома? Завантаж файли для роботи, виконай завдання і надішли результат тут.</p>`}`;
   if (keep) $('#up-form', box)?.replaceWith(keep);
@@ -516,28 +516,28 @@ function drawFinish() {
   const crit = cur.success_criteria.split('\n').map(s => s.trim()).filter(Boolean);
   if (cur.my?.finished_at) {
     box.innerHTML = `<h3>🏁 Роботу здано ${fmtDate(cur.my.finished_at, true)}</h3>
-      ${cur.my.mastery === 1 ? '<p class="ok-text">⭐ Вчитель підтвердив: ти це вмієш!</p>' : cur.my.mastery === 0 ? '<p class="warn-text">⚠️ Вчитель радить ще потренуватися — переглянь кроки та пояснення.</p>' : '<p class="muted">Вчитель перевірить роботу.</p>'}
+      ${cur.my.mastery === 1 ? '<p class="ok-text">⭐ Підтверджено вчителем: ти це вмієш!</p>' : cur.my.mastery === 0 ? '<p class="warn-text">⚠️ Вчитель радить ще потренуватися — переглянь кроки та пояснення.</p>' : '<p class="muted">Вчитель перевірить роботу.</p>'}
       <button class="btn ghost" id="refinish">Надіслати ще раз</button>`;
     $('#refinish').onclick = () => { cur.my.finished_at = null; drawFinish(); };
     return;
   }
   const ready = total === 0 || done === total;
   box.innerHTML = `<h3>🏁 Завершення роботи</h3>
-    ${!ready ? `<p class="muted">Виконай усі кроки (${done}/${total}), а потім оціни себе і натисни «Я закінчив».</p>` : ''}
+    ${!ready ? `<p class="muted">Виконай усі кроки (${done}/${total}), а потім оціни себе і натисни «Роботу виконано».</p>` : ''}
     <div class="${ready ? '' : 'dim'}">
     ${crit.length ? `<p><b>Оціни себе чесно</b> — це допоможе вчителю зрозуміти, кому потрібна допомога:</p>
       <div class="self">${crit.map((c, i) => `<div class="self-row"><span>${esc(c)}</span>
-        <span class="tl" data-i="${i}"><button data-v="2" title="Можу">🟢</button><button data-v="1" title="Не впевнений">🟡</button><button data-v="0" title="Ще не можу">🔴</button></span></div>`).join('')}</div>` : ''}
-    <label>Що було найскладніше? Що нового дізнався? <textarea id="refl" rows="2"></textarea></label>
-    ${cur.ai && cur.ai !== 'deny' ? `<label>🤖 Як ти використовував ШІ? <span class="muted small">(який сервіс і для чого; якщо не використовував — так і напиши)</span><textarea id="aiuse" rows="2"></textarea></label>` : ''}
-    <button class="btn big primary" id="fin" ${ready ? '' : 'disabled'}>✅ Я закінчив — надіслати вчителю</button>
+        <span class="tl" data-i="${i}"><button data-v="2" title="Можу">🟢</button><button data-v="1" title="Маю сумніви">🟡</button><button data-v="0" title="Ще не можу">🔴</button></span></div>`).join('')}</div>` : ''}
+    <label>Що було найскладніше? Що нового ти тепер знаєш? <textarea id="refl" rows="2"></textarea></label>
+    ${cur.ai && cur.ai !== 'deny' ? `<label>🤖 Для чого ти використовуєш ШІ в цій роботі? <span class="muted small">(який сервіс і для чого; якщо робота без ШІ — так і напиши)</span><textarea id="aiuse" rows="2"></textarea></label>` : ''}
+    <button class="btn big primary" id="fin" ${ready ? '' : 'disabled'}>✅ Роботу виконано — надіслати вчителю</button>
     <p class="hint">Буде зроблено знімок екрана з твоїм результатом.</p></div>`;
   const sa = {};
   $$('.tl', box).forEach(t => $$('button', t).forEach(b => b.onclick = () => { sa[crit[t.dataset.i]] = +b.dataset.v; $$('button', t).forEach(x => x.classList.toggle('on', x === b)); }));
   const fin = $('#fin');
   if (fin) fin.onclick = () => {
     const aiuse = $('#aiuse')?.value.trim();
-    if ($('#aiuse') && !aiuse) { toast('Напиши, як ти використовував ШІ (або що не використовував)', 'err'); $('#aiuse').focus(); return; }
+    if ($('#aiuse') && !aiuse) { toast('Напиши, для чого був потрібен ШІ (або що робота без ШІ)', 'err'); $('#aiuse').focus(); return; }
     finishWork(sa, [$('#refl').value.trim(), aiuse ? '🤖 ШІ: ' + aiuse : ''].filter(Boolean).join('\n'));
   };
 }
@@ -577,7 +577,7 @@ async function finishWork(selfAssess, reflection) {
     if (state.kiosk?.folder) { await prepareFolder(); names = (await state.kiosk.folder.collect(folderKey())).map(i => i.name); }
     else names = (cur.my_files || []).filter(f => !f.submission_id).map(f => f.name);
     box.innerHTML = names.length ? `📎 Разом з роботою вчитель отримає файли: <b>${names.map(esc).join(', ')}</b>`
-      : `<span class="warn-text">⚠️ ${state.kiosk?.folder ? 'У твоїй робочій папці немає нових файлів.' : 'Ти ще не надіслав файлів з результатом.'}</span>
+      : `<span class="warn-text">⚠️ ${state.kiosk?.folder ? 'У твоїй робочій папці немає нових файлів.' : 'Файлів з результатом ще не надіслано.'}</span>
          ${state.kiosk?.folder ? '<button class="btn sm" id="fin-open">📂 Відкрити папку</button> Збережи туди роботу, якщо вона є.' : 'Якщо результат — файл, надішли його в розділі «Моя робоча папка».'}`;
     $('#fin-open', box)?.addEventListener('click', () => state.kiosk.folder.open(folderKey()));
   })().catch(() => {});
@@ -631,7 +631,7 @@ function miniHtml() {
     <div class="mini-top"><b>Крок ${curIdx + 1} з ${total}</b><div class="progress thin"><div style="width:${done / total * 100}%"></div></div></div>
     <div class="mini-text">${md(s.text)}</div>
     <div class="mini-actions">
-      <button class="btn primary" data-done="${s.id}">✓ Виконав</button>
+      <button class="btn primary" data-done="${s.id}">✓ Виконано</button>
       <button class="btn" data-help="${s.id}">❓${s.explanations ? ' ' + s.explanations : ''}</button>
       ${curIdx > 0 ? `<button class="btn ghost" data-undo="${cur.steps[curIdx - 1].id}" title="Повернутися на попередній крок">↶</button>` : ''}
       <button class="btn ghost" data-back title="Розгорнути">⤢</button>
@@ -703,7 +703,7 @@ async function criteriaPage() {
   const d = await api('/student/home');
   const c = d.course ? await api('/courses/' + d.course.id) : null;
   shellFn(`<h1>📏 Критерії оцінювання</h1>
-    <section class="card prose">${md(c?.criteria || 'Вчитель ще не додав критерії.')}</section>
+    <section class="card prose">${md(c?.criteria || 'Критерії ще не додано.')}</section>
     <section class="card"><h3>Що означають позначки на моєму шляху</h3>
     <div class="legend col">${Object.values(STATES).map(s => `<span><span class="st ${s.cls}">${s.icon}</span> ${s.label}</span>`).join('')}</div></section>
     <section class="card"><h3>Ролі в парі</h3><p>⌨️ <b>Водій</b> — працює за клавіатурою і виконує кроки. 🧭 <b>Штурман</b> — читає інструкцію, перевіряє, підказує. Посеред уроку ролі міняються, тож кожен має попрацювати руками.</p></section>`, '#/criteria');
@@ -712,7 +712,7 @@ async function criteriaPage() {
 async function trainingPage() {
   const { questions } = await api('/training');
   let i = 0, right = 0;
-  const main = shellFn(`<h1>🧠 Тренування</h1><p class="muted">Короткі запитання з уроків, які ти вже проходив. Що краще знаєш — то рідше питання повертається (інтервальне повторення).</p><div id="tq"></div>`, '#/training');
+  const main = shellFn(`<h1>🧠 Тренування</h1><p class="muted">Короткі запитання з уже пройдених уроків. Що краще знаєш — то рідше питання повертається (інтервальне повторення).</p><div id="tq"></div>`, '#/training');
   const show = () => {
     const box = $('#tq', main);
     if (!questions.length) { box.innerHTML = '<div class="card"><p>На сьогодні все повторено! Повертайся завтра 🙂</p></div>'; return; }

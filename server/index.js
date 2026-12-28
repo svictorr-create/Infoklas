@@ -970,7 +970,7 @@ app.post('/api/progress', auth, h(req => {
   if (!inClass && done) {
     const total = get('SELECT COUNT(*) n FROM steps WHERE lesson_id=?', step.lesson_id).n;
     const mine = get('SELECT COUNT(*) n FROM progress p JOIN steps s ON s.id=p.step_id WHERE p.student_id=? AND s.lesson_id=?', req.user.id, step.lesson_id).n;
-    if (total && mine === total) notifyTeachers(`🏠 ${req.user.name} виконав(ла) вдома всі кроки уроку «${get('SELECT title FROM lessons WHERE id=?', step.lesson_id).title}»`, `#/student/${req.user.id}`);
+    if (total && mine === total) notifyTeachers(`🏠 ${req.user.name}: удома виконано всі кроки уроку «${get('SELECT title FROM lessons WHERE id=?', step.lesson_id).title}»`, `#/student/${req.user.id}`);
   }
   return { ok: true, group: group.length };
 }));
@@ -995,7 +995,7 @@ app.post('/api/help', auth, h(req => {
   const { step_id, question } = req.body;
   const step = get('SELECT * FROM steps WHERE id=?', step_id);
   if (!step || !canSeeLesson(req.user, step.lesson_id)) bad('Крок не знайдено');
-  if (get("SELECT 1 FROM help_requests WHERE student_id=? AND step_id=? AND status='open'", req.user.id, step_id)) bad('Ти вже попросив пояснення до цього кроку — чекай відповіді');
+  if (get("SELECT 1 FROM help_requests WHERE student_id=? AND step_id=? AND status='open'", req.user.id, step_id)) bad('Запит на пояснення до цього кроку вже надіслано — чекай відповіді');
   const sess = activeSession(req.user.class_id);
   const inClass = sess && sess.lesson_id === step.lesson_id;
   const id = run('INSERT INTO help_requests(student_id,step_id,session_id,computer_no,question) VALUES(?,?,?,?,?)', req.user.id, step_id, inClass ? sess.id : null, req.pc, question || '').lastInsertRowid;
@@ -1033,7 +1033,7 @@ app.post('/api/explanations', auth, teacher, h(req => ({ id: run('INSERT INTO ex
 app.put('/api/explanations/:id', auth, teacher, h(req => { run('UPDATE explanations SET text=? WHERE id=?', req.body.text, req.params.id); return { ok: true }; }));
 app.delete('/api/explanations/:id', auth, teacher, h(req => { run('DELETE FROM explanations WHERE id=?', req.params.id); return { ok: true }; }));
 
-// "Я закінчив": скриншот + самооцінювання + рефлексія, сповіщення вчителю
+// "Роботу виконано": скриншот + самооцінювання + рефлексія, сповіщення вчителю
 app.post('/api/finish', auth, h(req => {
   if (req.user.role !== 'student') bad('Лише для учнів');
   const { lesson_id, screenshot, self_assess, reflection, file_ids } = req.body;
@@ -1056,7 +1056,7 @@ app.post('/api/finish', auth, h(req => {
   let nFiles = 0;
   for (const fid of (Array.isArray(file_ids) ? file_ids : [])) nFiles += run('UPDATE student_files SET submission_id=? WHERE id=? AND student_id=?', id, +fid, req.user.id).changes;
   io.to('teacher').emit('finish', { id, session_id: inClass ? sess.id : null, student_ids: group.map(g => g.id) });
-  notifyTeachers(`✅ ${req.pc ? 'ПК ' + req.pc + ': ' : '🏠 '}${names.join(', ')} — завершили «${title}»${nFiles ? ` (📎 ${nFiles} файл.)` : ''}`, inClass ? `#/live/${sess.id}` : '#/submissions');
+  notifyTeachers(`✅ ${req.pc ? 'ПК ' + req.pc + ': ' : '🏠 '}${names.join(', ')}: роботу «${title}» завершено${nFiles ? ` (📎 ${nFiles} файл.)` : ''}`, inClass ? `#/live/${sess.id}` : '#/submissions');
   return { ok: true, screenshot: shot };
 }));
 
@@ -1095,7 +1095,7 @@ app.post('/api/lessons/:id/my-files', auth, upload.array('files', 40), h(req => 
   }
   if (!req.body.finishing && !req.body.quiet) {
     const title = get('SELECT title FROM lessons WHERE id=?', lid).title;
-    notifyTeachers(`📎 ${req.pc ? 'ПК ' + req.pc + ': ' : '🏠 '}${req.user.name} надіслав(ла) ${files.length} файл(и) — «${title}»`, inClass ? `#/live/${sess.id}` : '#/submissions');
+    notifyTeachers(`📎 ${req.pc ? 'ПК ' + req.pc + ': ' : '🏠 '}${req.user.name}: надіслано файлів — ${files.length} — «${title}»`, inClass ? `#/live/${sess.id}` : '#/submissions');
   }
   io.to('teacher').emit('live:changed', {});
   return { ids, files: filesFor(req.user.id, lid) };
@@ -1340,7 +1340,7 @@ app.post('/api/homework/:id/submit', auth, upload.single('file'), h(req => {
   const file = req.file ? '/uploads/' + req.file.filename : null;
   run('DELETE FROM submissions WHERE homework_id=? AND student_id=?', hw.id, req.user.id);
   run('INSERT INTO submissions(student_id,lesson_id,homework_id,kind,text,file) VALUES(?,?,?,?,?,?)', req.user.id, hw.lesson_id, hw.id, 'homework', req.body.text || '', file);
-  notifyTeachers(`📨 ${req.user.name} здав(ла) домашнє завдання`, '#/submissions');
+  notifyTeachers(`📨 ${req.user.name}: здано домашнє завдання`, '#/submissions');
   return { ok: true };
 }));
 app.get('/api/submissions', auth, teacher, h(req => all(`SELECT s.*, u.name, c.name class_name, l.title lesson_title, h.text hw_text FROM submissions s

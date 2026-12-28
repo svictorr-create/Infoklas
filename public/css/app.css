@@ -468,3 +468,35 @@ body.along-on { padding-top: 42px; }
 @media (max-width: 640px) { .pr-wrap thead { display: none; } .pr-wrap tr { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--line); } .pr-wrap .tbl td { border: 0; } .pr-wrap td:first-child { flex: 1 1 100%; } .pr-wrap .row-actions { margin-left: auto; } }
 .pr-wrap { overflow-x: auto; } .pr-n { white-space: nowrap; text-align: right !important; } .pr-bad td { background: var(--bad-2); }
 .pc-procs { border: none; background: none; padding: 2px 4px; cursor: pointer; font-size: 1em; border-radius: 6px; } .pc-procs:hover { background: var(--pri-2); }
+
+/* Довідка вчителя й адміністратора */
+.guide-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px; }
+.guide { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start; }
+.guide aside { position: sticky; top: 72px; max-height: calc(100vh - 90px); overflow-y: auto; padding: 2px; }
+.guide #gt { margin-top: 10px; } .guide #gt a { display: block; padding: 6px 10px; border-radius: 8px; color: var(--ink); font-size: .92em; } .guide #gt a:hover { background: var(--pri-2); text-decoration: none; }
+.guide article { padding: 10px 28px 30px; overflow-wrap: anywhere; } .guide article > * , .guide article section > * { max-width: 900px; }
+.guide h1, .guide h2, .guide h3, .guide section { scroll-margin-top: 76px; } .guide h2 { margin-top: 1.6em; } .guide h3 { margin: 1.4em 0 .5em; }
+.guide img, .kg-full img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; }
+.guide blockquote, .kg-full blockquote { margin: 14px 0; padding: 8px 16px; background: var(--pri-2); border-radius: 10px; }
+.guide pre { background: #f1f3f9; padding: 12px 14px; border-radius: 10px; overflow-x: auto; } .guide pre code { background: none; padding: 0; }
+.g-table { overflow-x: auto; } .g-table table, .kg-full table { border-collapse: collapse; } .g-table th, .g-table td, .kg-full td, .kg-full th { border: 1px solid var(--line); padding: 7px 11px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.guide hr, .kg-full hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
+::highlight(guide) { background: #ffe58a; }
+@media (max-width: 900px) { .guide { grid-template-columns: minmax(0, 1fr); } .guide aside { position: static; max-height: none; } .guide #gt { max-height: 210px; overflow-y: auto; } .guide article { padding: 6px 14px 20px; } }
+@media (max-width: 1240px) { .guide-btn.compact span { display: none; } }
+/* Довідка учня */
+.kg-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.kg { font-size: 1.06rem; } .kg h4 { margin: 22px 0 8px; font-size: 1.1rem; } .kg h4:first-child { margin-top: 0; }
+.kg-steps li > div { min-width: 0; } .kg .btn:not(button) { white-space: normal; max-width: 100%; cursor: default; pointer-events: none; }
+.kg-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; counter-reset: s; }
+.kg-steps li { counter-increment: s; display: flex; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.kg-steps li b::before { content: counter(s) ". "; } .kg-steps p { margin: 4px 0 10px; } .kg-ic { font-size: 2rem; line-height: 1.1; flex: none; }
+.kg-note { background: var(--ok-2); padding: 12px 16px; border-radius: 12px; }
+.kg-btns > div { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.kg-marks > div { grid-template-columns: 56px minmax(0, 1fr); } .kg-marks .kg-b { justify-content: center; font-size: 1.15em; }
+.kg-b { display: flex; flex-wrap: wrap; gap: 5px; } .kg-b .btn { white-space: normal; text-align: center; }
+.g-chk { display: inline-flex; width: 34px; height: 34px; align-items: center; justify-content: center; border-radius: 9px; background: var(--ok); color: #fff; font-weight: 700; font-size: 1.2rem; }
+.g-link { color: var(--pri); }
+.kg-q { border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; margin-bottom: 8px; } .kg-q summary { font-weight: 600; } .kg-q p { margin: 8px 0 2px; line-height: 2; }
+.kg-invite { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; } .kg-invite > div { flex: 1 1 260px; } .kg-invite p { margin: 2px 0 0; }
+@media (max-width: 640px) { .kg-btns:not(.kg-marks) > div { grid-template-columns: minmax(0, 1fr); gap: 6px; } }

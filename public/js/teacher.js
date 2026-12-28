@@ -1,6 +1,7 @@
 // Кабінет вчителя
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate } from './core.js';
 import { richEditor } from './rte.js';
+import { guidePage } from './guide.js';
 import { guardCard, findAppDialog, processDialog } from './guard.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
@@ -26,6 +27,9 @@ export function registerTeacher(shell) {
   route('/submissions', submissionsPage);
   route('/homework', homeworkPage);
   route('/devices', devicesPage);
+  route('/guide', () => guidePage(shell));
+  route('/guide/:book', b => guidePage(shell, b));
+  route('/guide/:book/:sec', (b, s) => guidePage(shell, b, s));
   route('/settings', settingsPage);
   route('/lesson/:id', id => { location.hash = '#/lesson-edit/' + id; });
 }
@@ -1377,6 +1381,7 @@ async function updateCard(box, fresh) {
 async function settingsPage() {
   const s = await api('/settings');
   const main = shellFn(`<h1>⚙️ Налаштування</h1>
+    <p class="row wrap"><a class="btn" href="#/guide/admin">🛠 Довідка адміністратора</a><a class="btn" href="#/guide/teacher">👩‍🏫 Довідка вчителя</a></p>
     <section class="card upd-card" id="upd"><h3>🔄 Оновлення ІнфоКлас</h3><p class="muted">Перевірка нової версії…</p></section>
     <section class="card"><h3>Комп'ютерний клас</h3>
       <label>Кількість комп'ютерів (лише підказка — система питає щоразу, коли ви починаєте урок)<input type="number" id="pcs" min="1" max="60" value="${s.computers}"></label>

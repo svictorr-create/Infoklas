@@ -1,6 +1,7 @@
 import { state, api, $, $$, esc, route, render, toast, beep, systemNotify, pcNumber, pcHostname, fmtDate, hasUnsaved } from './core.js';
 import { registerStudent, onStudentSocket } from './student.js';
 import { registerTeacher, onTeacherSocket } from './teacher.js';
+import { studentGuide, loginGuide, guideLink } from './guide.js';
 
 // ---------- Оболонка сторінки ----------
 export function shell(html, active = '') {
@@ -17,6 +18,7 @@ export function shell(html, active = '') {
       <nav>${nav.map(([h, t]) => `<a href="${h}" class="${active === h ? 'active' : ''}">${t}</a>`).join('')}</nav>
       <div class="me">
         ${state.pc ? `<span class="pc-badge" title="Номер і ім'я комп'ютера">ПК ${esc(state.pc)}${state.pcName ? ' · ' + esc(state.pcName) : ''}</span>` : ''}
+        <button class="btn sm guide-btn ${u.role === 'teacher' ? 'compact' : ''} ${active === '#/guide' ? 'primary' : ''}" id="guide" title="Довідка: як користуватися системою">📘 <span>Довідка</span></button>
         <button class="bell" id="bell" title="Сповіщення">🔔<span id="bell-n"></span></button>
         <span class="who">${esc(u.name)}</span>
         <button class="btn ghost sm" id="logout">Вийти</button>
@@ -25,6 +27,7 @@ export function shell(html, active = '') {
     <main id="main">${html}</main>`;
   $('#logout').onclick = logout;
   $('#bell').onclick = showNotifications;
+  $('#guide').onclick = () => { if (u.role === 'teacher') location.hash = guideLink(); else studentGuide(location.hash.startsWith('#/lesson/') ? 'buttons' : 'lesson'); };
   refreshBell();
   return $('#main');
 }
@@ -77,8 +80,10 @@ async function loginPage(mode) {
         ${pc && info.active === false && mode !== 'password' ? '<p class="hint">Вхід за PIN-кодами з\'явиться, коли вчитель почне урок.</p>' : ''}
         ${pc && mode === 'password' ? '<p><a href="#" id="topin">🔢 Увійти за PIN-кодами</a></p>' : ''}
         <p class="hint">Забув пароль? Підійди до вчителя — він видасть новий.</p>
+        <p><a href="#" id="lhelp">📘 Як увійти?</a></p>
       </form>
     </div>`;
+  $('#lhelp').onclick = e => { e.preventDefault(); loginGuide(); };
   $('#topin')?.addEventListener('click', e => { e.preventDefault(); loginPage(); });
   // Вчитель почав урок, поки на ПК екран входу, — переходимо на вхід за PIN-кодами (якщо учень ще нічого не ввів)
   if (pc && mode !== 'password') {
@@ -114,6 +119,7 @@ function pinLogin(pc, info, headHtml) {
         <button class="btn big primary" id="pgo" disabled>Увійти</button>
         <p class="hint">PIN — 4 цифри з твоєї картки. Кожен вводить <b>свій</b> PIN сам.</p>
         <p><a href="#" id="topw">Увійти з логіном і паролем</a></p>
+        <p><a href="#" id="lhelp">📘 Як увійти?</a></p>
       </form>
     </div>`;
   const draw = () => {
@@ -130,6 +136,7 @@ function pinLogin(pc, info, headHtml) {
     ins[0]?.focus();
   };
   $$('[data-n]').forEach(b => b.onclick = () => { n = +b.dataset.n; sessionStorage.setItem('pinCount', n); draw(); });
+  $('#lhelp').onclick = e => { e.preventDefault(); loginGuide(); };
   $('#topw').onclick = e => { e.preventDefault(); loginPage('password'); };
   $('#pf').onsubmit = async e => {
     e.preventDefault();

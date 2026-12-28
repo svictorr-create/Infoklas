@@ -1915,6 +1915,14 @@ app.get('/tv', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', '
 // ======================================================================
 // Статика
 // ======================================================================
+// Довідка всередині системи (збирає docs/build-help.py): учневі — лише його, вчителю — усі
+const HELP_DIR = path.join(__dirname, 'help');
+app.get('/api/guide/:name', auth, h((req, res) => {
+  const n = req.params.name;
+  if (!['student', 'teacher', 'admin', 'mobile'].includes(n) || (n !== 'student' && req.user.role !== 'teacher')) { res.status(404).json({ error: 'Не знайдено' }); return; }
+  res.sendFile(n + '.html', { root: HELP_DIR });
+}));
+app.use('/help/img', auth, express.static(path.join(HELP_DIR, 'img'), { maxAge: '1d' }));
 app.use('/uploads/screens', auth, teacher, express.static(path.join(UPLOADS, 'screens'), { setHeaders: Sec.uploadHeaders }));
 // Телевізор (без облікового запису) може відкривати лише матеріали уроків (відео, зображення презентації)
 const uploadsStatic = express.static(UPLOADS, { setHeaders: Sec.uploadHeaders });

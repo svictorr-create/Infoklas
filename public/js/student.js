@@ -1,5 +1,6 @@
 // Кабінет учня
 import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber, isoDate } from './core.js';
+import { studentGuide, guideInvite, bindInvite } from './guide.js';
 import { initStudentDemo, applyMode, alongStepId, openNotesFile, notesIcon } from './demo.js';
 window.addEventListener('infoklas:along', () => drawSteps());
 
@@ -98,6 +99,7 @@ async function homePage() {
       <h1>Привіт, ${esc(d.me.name.split(' ')[1] || d.me.name)}! 👋</h1>
       <p class="muted">${esc(d.cls?.name || '')} · ${esc(d.course?.title || 'курс ще не призначено')}${d.course?.individual ? ' · <b>👤 моя індивідуальна програма</b>' : ''}</p>
     </div>
+    ${guideInvite()}
     ${s ? `<div class="now-card">
         <div><div class="label">🔴 Зараз урок</div><h2>${esc(s.title || '')}</h2>
         ${s.seat ? `<p>ПК <b>${s.seat.computer_no}</b> · ${s.seat.role === 'driver' ? '⌨️ <b>ти за клавіатурою</b>' : '🧭 <b>ти штурман</b> — читай кроки вголос і перевіряй'}
@@ -135,6 +137,7 @@ async function homePage() {
     </div>
     <div class="legend">${Object.values(STATES).map(s => `<span><span class="st ${s.cls}">${s.icon}</span> ${s.label}</span>`).join('')}</div>
   `, '#/');
+  bindInvite();
   if (s && s.mode !== 'work') applyMode(s.mode, s.id);
   return main;
 }
@@ -178,6 +181,7 @@ async function lessonPage(id) {
         <div class="work-tools">
           <label class="switch"><input type="checkbox" id="showall" ${showAll ? 'checked' : ''}> усі кроки</label>
           <button class="btn sm" id="pin">📌 Поверх усіх вікон</button>
+          <button class="btn sm ghost" id="what">📘 Що означають кнопки?</button>
         </div>
       </div>
       <div id="aibox"></div>
@@ -205,6 +209,7 @@ async function lessonPage(id) {
   });
   $('#showall').onchange = e => { showAll = e.target.checked; localStorage.setItem('showAllSteps', showAll ? '1' : '0'); drawSteps(); };
   $('#pin').onclick = openPinned;
+  $('#what').onclick = () => studentGuide('buttons');
   $$('[data-url]').forEach(b => b.onclick = () => {
     const k = l.links.find(x => x.id === +b.dataset.url);
     if (state.kiosk?.openUrl) state.kiosk.openUrl({ id: 'my-' + k.id, url: k.url, title: k.title }); else window.open(k.url, '_blank');

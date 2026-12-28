@@ -11,7 +11,7 @@ app.whenReady().then(() => {
     assert(shell.writeShortcutLink(path.join(dir, 'Ik Test.lnk'), 'create', { target: exe }));
     P.setLinkReader(f => shell.readShortcutLink(f)); const t = Date.now();
     const r = P.resolveApp({ win: ['iktestapp.exe --x'], linux: ['b'] }); console.log(r, Date.now() - t, 'мс');
-    assert.strictEqual(r?.file.toLowerCase(), fs.realpathSync.native(exe).toLowerCase()); assert.deepStrictEqual(r.args, ['--x']);
+    assert(r, 'програму за ярликом не знайдено'); assert.strictEqual(fs.realpathSync.native(r.file).toLowerCase(), fs.realpathSync.native(exe).toLowerCase()); assert.deepStrictEqual(r.args, ['--x']);
     assert.strictEqual(P.resolveApp({ win: ['nema-takoi.exe'], linux: ['c'] }), null);
     console.log('OK');
   } catch (e) { console.error(e); code = 1; }

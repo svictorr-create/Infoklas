@@ -237,7 +237,7 @@ function whereWin(exe) {
 }
 // Багато програм (GIMP, Blender, Audacity…) у реєстрі App Paths немає — шукаємо їх за ярликами меню «Пуск»
 let readLink = null, menu = null, menuAt = 0;
-const setLinkReader = fn => { readLink = fn; };   // main.js передає shell.readShortcutLink
+const setLinkReader = fn => { readLink = fn; menu = null; };   // main.js передає shell.readShortcutLink
 function startMenu() {
   if (menu && Date.now() - menuAt < 60000) return menu;
   menu = new Map(); menuAt = Date.now();

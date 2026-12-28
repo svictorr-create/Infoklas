@@ -8,7 +8,7 @@ on:
   push:
     tags: ['v*']
     branches: [main]
-    paths: ['kiosk/**', '.github/workflows/build-kiosk.yml']
+    paths: ['kiosk/**', 'test/helper.js', '.github/workflows/build-kiosk.yml']
 jobs:
   build:
     strategy:
@@ -32,7 +32,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --omit=dev --no-audit --no-fund   # сервер — для перевірки «кіоск + сервер»
+        working-directory: .
       - name: Перевірка диспетчера завдань на цій ОС
         run: node test/procs.js
       - name: Пошук і видалення встановлених програм на цій ОС
@@ -42,6 +44,10 @@ jobs:
         if: runner.os == 'Windows'
         run: npx electron test/links.js
         timeout-minutes: 3
+      - name: Кіоск разом із сервером (Windows)
+        if: runner.os == 'Windows'
+        run: node test/smoke.js
+        timeout-minutes: 4
       - name: Розпізнавання ШІ за заголовком вікна (Windows)
         if: runner.os == 'Windows'
         run: npx electron test/titles.js
@@ -51,6 +57,10 @@ jobs:
         run: |
           sudo apt-get install -y -q openbox xvfb >/dev/null
           xvfb-run -a sh -c 'openbox & sleep 2; npx electron --no-sandbox test/titles.js'
+        timeout-minutes: 4
+      - name: Кіоск разом із сервером (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/smoke.js
         timeout-minutes: 4
       - run: ${{ matrix.cmd }}
       - name: Інсталятор створює службу видалення програм

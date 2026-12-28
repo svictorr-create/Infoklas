@@ -40,9 +40,10 @@ async function win() {
     ps(`Add-Type -TypeDefinition ([IO.File]::ReadAllText('${path.join(dir, 's.cs')}')) -OutputAssembly '${path.join(dir, 'unins000.exe')}' -OutputType ConsoleApplication; icacls '${dir}' /setowner '*S-1-5-32-544' /T /Q | Out-Null`);
     reg('HKLM', key, { DisplayName: key, UninstallString: `"${path.join(dir, 'unins000.exe')}"` });
   }
+  reg('HKLM', 'TestOther', { DisplayName: 'Потрібна програма', UninstallString: `"${path.join(good, 'unins000.exe')}"` });   // учень підмінив назву в списку
   ps(`icacls '${bad}' /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q | Out-Null`);   // як у Steam: тека доступна для запису всім
   const got = {}; let asked = 0;
-  const srv = http.createServer((q, s) => { let b = ''; q.on('data', c => b += c); q.on('end', () => { s.setHeader('content-type', 'application/json; charset=utf-8'); if (q.url.startsWith('/api/device/service?')) { asked++; s.end(JSON.stringify({ remove: asked > 1 ? [] : ['reg:HKLM:TestGood', 'reg:HKLM:TestWeak', 'reg:HKCU:TestTrap'] })); } else { const j = JSON.parse(b); got[j.id] = j; s.end('{}'); } }); });
+  const srv = http.createServer((q, s) => { let b = ''; q.on('data', c => b += c); q.on('end', () => { s.setHeader('content-type', 'application/json; charset=utf-8'); if (q.url.startsWith('/api/device/service?')) { asked++; s.end(JSON.stringify({ items: asked > 1 ? [] : [['reg:HKLM:TestGood', 'TestGood'], ['reg:HKLM:TestWeak', 'TestWeak'], ['reg:HKCU:TestTrap', 'Пастка'], ['reg:HKLM:TestOther', 'Roblox']].map(([id, name]) => ({ id, name })) })); } else { const j = JSON.parse(b); got[j.id] = j; s.end('{}'); } }); });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const pd = path.join(process.env.ProgramData, 'InfoKlas'); write(path.join(pd, 'updater.json'), JSON.stringify({ server: `http://127.0.0.1:${srv.address().port}`, key: 'k' }));
   // так само захищає теку справжній скрипт підготовки ПК
@@ -51,12 +52,13 @@ async function win() {
   console.log('власник:', ps(`& '${PS}' -NoProfile -ExecutionPolicy Bypass -File '${tmp}'`));
   const script = path.join(__dirname, '..', 'windows', 'software.ps1');
   ps(`& '${PS}' -NoProfile -ExecutionPolicy Bypass -File '${script}' -Mode install; Start-ScheduledTask -TaskName 'InfoKlas Kiosk Service'`);
-  for (let i = 0; i < 90 && Object.keys(got).length < 3; i++) await wait(1000);
+  for (let i = 0; i < 90 && Object.keys(got).length < 4; i++) await wait(1000);
   console.log(JSON.stringify(got)); console.log(fs.existsSync(path.join(good, 'who.txt')) && fs.readFileSync(path.join(good, 'who.txt'), 'utf8'));
   assert(got['reg:HKLM:TestGood']?.ok, 'служба не видалила програму'); assert(!has('HKLM', 'TestGood')); assert(/SYSTEM\|.*VERYSILENT/.test(fs.readFileSync(path.join(good, 'who.txt'), 'utf8')));
   assert.strictEqual(got['reg:HKLM:TestWeak']?.ok, false); assert(/доступ/.test(got['reg:HKLM:TestWeak'].error), 'кирилиця зіпсована'); assert(has('HKLM', 'TestWeak'), 'запущено файл, який міг підмінити учень');
   assert.strictEqual(got['reg:HKCU:TestTrap']?.ok, false);
   ps(`& '${PS}' -NoProfile -ExecutionPolicy Bypass -File '${script}' -Mode uninstall; if (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue) { throw 'завдання лишилося' }`);
+  assert.strictEqual(got['reg:HKLM:TestOther']?.ok, false); assert(/не збігається/.test(got['reg:HKLM:TestOther'].error)); assert(has('HKLM', 'TestOther'), 'видалено не ту програму');
   srv.close();
 }
 async function linux() {

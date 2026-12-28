@@ -4,7 +4,7 @@
 // довше, ніж зберігаються щоденні копії бази, тому для відновленої копії їх можна повернути.
 const fs = require('fs');
 const path = require('path');
-const { db, all, DATA_DIR } = require('./db');
+const { db, all, run, DATA_DIR } = require('./db');
 const { today } = require('./util');
 
 const UPLOADS = path.join(DATA_DIR, 'uploads'), TRASH = path.join(DATA_DIR, 'backup', 'trash');
@@ -36,14 +36,19 @@ function cleanNow(now = Date.now()) {
   for (const d of dirs) if (/^\d{4}-\d\d-\d\d$/.test(d) && now - new Date(d).getTime() > KEEP) fs.rmSync(path.join(TRASH, d), { recursive: true, force: true });
   return moved;
 }
+// Старі записи: журнал входів — рік (останній вхід кожного лишається завжди), прочитані сповіщення — 60 днів, решта — пів року
+function trimLogs() {
+  return Number(run("DELETE FROM login_log WHERE at < datetime('now','-1 year') AND id NOT IN (SELECT MAX(id) FROM login_log GROUP BY user_id)").changes)
+    + Number(run("DELETE FROM notifications WHERE created_at < datetime('now', CASE WHEN read=1 THEN '-60 days' ELSE '-180 days' END)").changes);
+}
 function start(busy) {
   let last = '';
   const check = () => {
     if (last === today() || busy()) return;
-    try { const n = cleanNow(); last = today(); if (n) console.log('Прибрано файлів, що більше не використовуються:', n); }
+    try { const n = cleanNow(), t = trimLogs(); last = today(); if (t) console.log('Прибрано старих записів журналу й сповіщень:', t); if (n) console.log('Прибрано файлів, що більше не використовуються:', n); }
     catch (e) { console.error('Прибирання файлів:', e.message); }
   };
   setTimeout(check, 5 * 60000).unref();
   setInterval(check, 3600000).unref();
 }
-module.exports = { start, cleanNow };
+module.exports = { start, cleanNow, trimLogs };

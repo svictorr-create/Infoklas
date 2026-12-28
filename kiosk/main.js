@@ -18,6 +18,8 @@ const crypto = require('crypto');
 const os = require('os');
 const HOSTNAME = os.hostname(); // ім'я комп'ютера в Windows / Linux
 const platform = require('./platform');
+// Утримання вікна поверх інших і системні клавіші розраховані на X11 (Linux Mint); у Wayland працюємо через XWayland
+if (platform.isLinux) app.commandLine.appendSwitch('ozone-platform', 'x11');
 if (platform.isWin) platform.setLinkReader(f => shell.readShortcutLink(f));
 const software = require('./software');
 const { io } = require('socket.io-client');

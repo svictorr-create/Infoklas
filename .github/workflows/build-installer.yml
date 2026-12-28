@@ -7,11 +7,25 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['server/**', 'public/**', 'package.json', 'package-lock.json', 'deploy/windows/**', 'kiosk/windows/**', '.github/workflows/build-installer.yml']
+    paths: ['server/**', 'public/**', 'package.json', 'package-lock.json', 'test/**', 'deploy/windows/**', 'kiosk/windows/**', '.github/workflows/build-installer.yml']
 permissions:
   contents: write
 jobs:
+  # Без успішних перевірок нова версія не публікується. Windows — бо саме там працює шкільний сервер
+  test:
+    strategy:
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

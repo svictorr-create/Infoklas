@@ -219,9 +219,13 @@ function Test-Protected($path, $stop) {
   }
   return [bool]$p
 }
-function Remove-MachineItem($id) {
+# Назва, як її надсилає кіоск і зберігає сервер
+function Format-Name($s) { $t = ("$s" -replace '[\x00-\x1f]', ' ').Trim(); if ($t.Length -gt 160) { $t = $t.Substring(0, 160) }; $t }
+function Remove-MachineItem($id, $name) {
   if ($id -notmatch '^reg:(HKLM|HKLM32):([^\\]+)$') { throw "невідомий запис" }
   $w = $Matches[1]; $key = $Matches[2]; $e = Get-Entry $w $key; if (-not $e) { return }
+  # Список програм надсилає кіоск від імені учня, тож його могли підмінити: видаляємо лише те, назву чого бачив учитель
+  if (-not $name -or (Format-Name $e.Name) -cne (Format-Name $name)) { throw "назва не збігається: на ПК це «$($e.Name)», а в списку — «$name». Нічого не видалено; перевірте ПК" }
   $cmd = Get-Silent $e; if (-not $cmd) { throw "немає тихого видалення — видаліть у Windows вручну (запис адміністратора)" }
   if ($cmd[0] -ne "$env:SystemRoot\System32\msiexec.exe") {
     $exe = [IO.Path]::GetFullPath($cmd[0])
@@ -238,10 +242,10 @@ function Invoke-Service {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $c = Get-Content -Raw -Encoding UTF8 $f | ConvertFrom-Json; $srv = "$($c.server)".TrimEnd("/"); if (-not $srv -or -not $c.key) { return }
   $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 "$srv/api/device/service?key=$([Uri]::EscapeDataString($c.key))"
-  foreach ($id in @($r.remove)) {
-    if (-not $id) { continue }
+  foreach ($i in @($r.items)) {
+    if (-not $i -or -not $i.id) { continue }; $id = "$($i.id)"
     $res = @{ key = $c.key; id = $id; ok = $true }
-    try { Remove-MachineItem $id } catch { $res.ok = $false; $res.error = "$($_.Exception.Message)" }
+    try { Remove-MachineItem $id "$($i.name)" } catch { $res.ok = $false; $res.error = "$($_.Exception.Message)" }
     try { "{0:yyyy-MM-dd HH:mm} {1} {2} {3}" -f (Get-Date), $id, $(if ($res.ok) { "видалено" } else { "помилка:" }), $res.error | Add-Content -Encoding UTF8 "$env:ProgramData\InfoKlas\kiosk-service.log" } catch {}
     try { Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Method Post -ContentType "application/json; charset=utf-8" -Uri "$srv/api/device/service-result" -Body ([Text.Encoding]::UTF8.GetBytes(($res | ConvertTo-Json))) | Out-Null } catch {}
   }

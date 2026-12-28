@@ -17,7 +17,7 @@ const Finder = require('./finder');
 const Soft = require('./software');
 const Violations = require('./violations');
 const { autoSeat } = require('./seating');
-const { makeZip, safeName } = require('./zip');
+const { sendZip, safeName } = require('./zip');
 const Names = require('./names');
 const Apps = require('./apps');
 const appsList = () => Apps.parseApps(setting('allowed_apps_text', Apps.DEFAULT_APPS_TEXT));
@@ -45,6 +45,10 @@ process.on('uncaughtException', e => {
 });
 process.on('unhandledRejection', e => console.error('Неперехоплена помилка:', e));
 
+app.disable('x-powered-by');
+app.use((req, res, next) => {   // чужий сайт не вбудує нашу сторінку, а браузер не вгадуватиме тип файлу
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin'); next();
+});
 app.use(express.json({ limit: '20mb' }));
 const upload = multer({
   storage: multer.diskStorage({
@@ -1176,12 +1180,12 @@ app.get('/api/students/:id/folder.zip', auth, teacher, (req, res) => {
     const n = `${safeName(f.lesson_title)}/${safeName(f.name, 120)}`;
     if (seen.has(n) || !fs.existsSync(f.stored)) continue;
     seen.add(n);
-    entries.push({ name: n, data: fs.readFileSync(f.stored), date: new Date(f.created_at.replace(' ', 'T') + 'Z') });
+    entries.push({ name: n, path: f.stored, date: new Date(f.created_at.replace(' ', 'T') + 'Z') });
   }
   if (!entries.length) return res.status(404).json({ error: 'У папці ще немає файлів' });
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeName(st.name) + '.zip')}`);
-  res.end(makeZip(entries));
+  sendZip(res, entries);
 });
 // Усі результати уроку для класу одним ZIP: <Учень>/<файли> + знімок екрана
 app.get('/api/lessons/:id/results.zip', auth, teacher, (req, res) => {
@@ -1199,18 +1203,18 @@ app.get('/api/lessons/:id/results.zip', auth, teacher, (req, res) => {
         if (!row || !fs.existsSync(row.stored)) continue;
         let n = f.name; for (let i = 2; used.has(n); i++) n = f.name.replace(/(\.[^.]*)?$/, ` (${i})$1`);
         used.add(n);
-        entries.push({ name: `${folder}/${n}`, data: fs.readFileSync(row.stored), date: new Date(f.created_at.replace(' ', 'T') + 'Z') });
+        entries.push({ name: `${folder}/${n}`, path: row.stored, date: new Date(f.created_at.replace(' ', 'T') + 'Z') });
       }
       const ls = get('SELECT screenshot FROM lesson_status WHERE student_id=? AND lesson_id=?', st.id, lid);
       if (ls?.screenshot) {
         const p = path.join(UPLOADS, ls.screenshot.replace('/uploads/', ''));
-        if (fs.existsSync(p)) entries.push({ name: `${folder}/знімок-екрана${path.extname(p)}`, data: fs.readFileSync(p) });
+        if (fs.existsSync(p)) entries.push({ name: `${folder}/знімок-екрана${path.extname(p)}`, path: p });
       }
     }
     if (!entries.length) return res.status(404).json({ error: 'Ще немає зданих файлів' });
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeName(`${cls.name} — ${lesson.title}`) + '.zip')}`);
-    res.end(makeZip(entries));
+    sendZip(res, entries);
   } catch (e) { console.error(e); res.status(500).json({ error: e.message }); }
 });
 // Вчитель надсилає файли для роботи під час уроку — вони одразу копіюються в папки учнів
@@ -1542,8 +1546,9 @@ app.post('/api/software/scan', auth, teacher, ha(async () => { const ids = [...d
 app.post('/api/software/remove', auth, teacher, h(req => {
   const devs = new Set(); let user = 0, machine = 0;
   for (const id of (Array.isArray(req.body.ids) ? req.body.ids : []).slice(0, 2000)) { const r = get('SELECT device_id, scope FROM software WHERE id=?', +id); if (!r) continue; Soft.want(+id); if (r.scope === 'user') { user++; devs.add(r.device_id); } else {
-      const x = get('SELECT s.item, s.name, d.computer_no FROM software s JOIN devices d ON d.id=s.device_id WHERE s.id=?', +id);
-      if (x.item.startsWith('reg:HKLM')) machine++; else Soft.result(+id, false, 'встановлено для всіх користувачів — видаліть з Менеджера програм (запис адміністратора)', 'teacher', x.computer_no, x.name);   // Linux: служби немає
+      const x = get('SELECT s.item, s.name, d.computer_no, d.kiosk_version FROM software s JOIN devices d ON d.id=s.device_id WHERE s.id=?', +id);
+      if (x.item.startsWith('reg:HKLM') && cmpVer(x.kiosk_version, '2.0.0') < 0) Soft.result(+id, false, 'потрібен кіоск 2.0.0 або новіший — оновіть його на цьому ПК', 'teacher', x.computer_no, x.name);
+      else if (x.item.startsWith('reg:HKLM')) machine++; else Soft.result(+id, false, 'встановлено для всіх користувачів — видаліть з Менеджера програм (запис адміністратора)', 'teacher', x.computer_no, x.name);   // Linux: служби немає
     } }
   for (const id of devs) softScan(id).catch(() => {});
   io.to('teacher').emit('software:changed');
@@ -1556,7 +1561,7 @@ app.get('/api/devices/:id/software', auth, teacher, h(req => { const d = get('SE
 app.get('/api/device/service', h(req => {
   const d = deviceByKey(String(req.query.key || '')); if (!d) { const e = new Error('Пристрій не зареєстровано'); e.status = 403; throw e; }
   run('UPDATE devices SET service_at=CURRENT_TIMESTAMP WHERE id=?', d.id);
-  return { remove: all("SELECT item FROM software WHERE device_id=? AND scope='machine' AND wanted IS NOT NULL AND item LIKE 'reg:HKLM%'", d.id).map(r => r.item) };
+  return { items: all("SELECT item id, name FROM software WHERE device_id=? AND scope='machine' AND wanted IS NOT NULL AND item LIKE 'reg:HKLM%'", d.id) };   // назву служба звіряє з реєстром
 }));
 app.post('/api/device/service-result', h(req => {
   const d = deviceByKey(String(req.body.key || '')); if (!d) bad('Пристрій не зареєстровано');

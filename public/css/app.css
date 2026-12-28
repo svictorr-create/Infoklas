@@ -520,3 +520,5 @@ body.along-on { padding-top: 42px; }
 .sw-main { min-width: 0; overflow-wrap: anywhere; } .sw-main > div { margin-top: 5px; font-size: 14px; } .sw-row .row-actions { flex: none; }
 .sw-scroll { max-height: 60vh; overflow: auto; margin-top: 10px; } #software details { margin-top: 10px; } #software h4 { margin: 16px 0 6px; }
 @media (max-width: 640px) { .sw-row { flex-direction: column; } }
+/* Телефон: довгі написи на кнопках переносяться, а не розсувають сторінку */
+@media (max-width: 640px) { main .btn, #app .btn { white-space: normal; max-width: 100%; } main .row, #app .row { min-width: 0; } }

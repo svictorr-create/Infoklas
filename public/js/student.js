@@ -215,9 +215,12 @@ async function lessonPage(id) {
   });
   $('#ncheck')?.addEventListener('click', () => selfCheck(l));
   $('#nprint')?.addEventListener('click', () => {
-    const w = window.open('', '_blank'); if (!w) return;
-    w.document.write(`<!doctype html><meta charset="utf-8"><title>${esc(l.title)}</title><style>body{font:15px/1.6 system-ui,sans-serif;max-width:800px;margin:20px auto;color:#111}img{max-width:100%}</style><h1>${esc(l.title)}</h1>${$('#theory').innerHTML}`);
-    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+    // друк через прихований кадр: нове вікно кіоск (і блокувальник спливних вікон) може не віддати
+    document.getElementById('print-frame')?.remove();
+    const f = document.createElement('iframe'); f.id = 'print-frame'; f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><title>${esc(l.title)}</title><style>body{font:15px/1.6 system-ui,sans-serif;max-width:800px;margin:20px auto;color:#111}img{max-width:100%}</style><h1>${esc(l.title)}</h1>${$('#theory').innerHTML}`;
+    f.onload = () => { f.contentWindow.focus(); f.contentWindow.print(); };
+    document.body.append(f);
   });
   $('#showall').onchange = e => { showAll = e.target.checked; localStorage.setItem('showAllSteps', showAll ? '1' : '0'); drawSteps(); };
   $('#pin').onclick = openPinned;

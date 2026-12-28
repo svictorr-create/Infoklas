@@ -1,108 +1,19 @@
-# Автоматична збірка інсталяторів кіоску: Windows (.exe) і Linux Mint (.deb)
-# Запуск: вкладка Actions → "Збірка кіоску" → Run workflow (або сама — після змін у kiosk/ на main).
-# Готові файли — у розділі Artifacts і в GitHub Releases (тег kiosk-vВЕРСІЯ): звідти сервер ІнфоКлас
-# сам завантажує новий кіоск («Комп'ютери» → «⬇ Нова версія з GitHub») і оновлює його на ПК.
-name: Збірка кіоску
-on:
-  workflow_dispatch:
-  push:
-    tags: ['v*']
-    branches: [main]
-    paths: ['kiosk/**', 'test/helper.js', '.github/workflows/build-kiosk.yml']
+name: Діагностика
+on: { push: { branches: ['claude/soft-check'] } }
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            cmd: npx electron-builder --win nsis --x64 --publish never
-            files: kiosk/dist/*.exe
-            name: infoklas-kiosk-windows
-          - os: ubuntu-latest
-            cmd: npx electron-builder --linux deb --x64 --publish never
-            files: kiosk/dist/*.deb
-            name: infoklas-kiosk-linux
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: kiosk
+  d:
+    strategy: { fail-fast: false, matrix: { e: ['33.4.11', '45.8.2'], mini: ['1', '0'] } }
+    runs-on: windows-latest
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci --no-audit --no-fund
-      - run: npm ci --omit=dev --no-audit --no-fund   # сервер — для перевірки «кіоск + сервер»
-        working-directory: .
-      - name: Перевірка диспетчера завдань на цій ОС
-        run: node test/procs.js
-      - name: Пошук і видалення встановлених програм на цій ОС
-        run: node test/software.js
-        timeout-minutes: 6
-      - name: Пошук програми за ярликом меню «Пуск»
-        if: runner.os == 'Windows'
-        run: npx electron test/links.js
-        timeout-minutes: 3
-      - name: Кіоск разом із сервером (Windows)
-        if: runner.os == 'Windows'
-        run: node test/smoke.js
-        timeout-minutes: 4
-      - name: Розпізнавання ШІ за заголовком вікна (Windows)
-        if: runner.os == 'Windows'
-        run: npx electron test/titles.js
-        timeout-minutes: 3
-      - name: Розпізнавання ШІ за заголовком вікна (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y -q openbox xvfb >/dev/null
-          xvfb-run -a sh -c 'openbox & sleep 2; npx electron --no-sandbox test/titles.js'
-        timeout-minutes: 4
-      - name: Кіоск разом із сервером (Linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a node test/smoke.js
-        timeout-minutes: 4
-      - run: ${{ matrix.cmd }}
-      - name: Інсталятор створює службу видалення програм
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $exe = (Get-ChildItem dist\*.exe | Select-Object -First 1).FullName
-          Start-Process $exe -ArgumentList '/S' -Wait
-          $dir = "$env:ProgramFiles\InfoKlas Kiosk"
-          if (-not (Test-Path "$dir\resources\software.ps1")) { throw 'немає software.ps1' }
-          $t = Get-ScheduledTask 'InfoKlas Kiosk Service'; $t.Actions | Format-List Execute, Arguments; $t.Principal.UserId
-          if ($t.Actions[0].Arguments -notlike "*$dir\resources\software.ps1*") { throw 'завдання вказує не туди' }
-          Start-Process $exe -ArgumentList '/S' -Wait   # оновлення поверх
-          if (-not (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue)) { throw 'після оновлення завдання зникло' }
-          Start-Process "$dir\Uninstall InfoKlas Kiosk.exe" -ArgumentList '/S' -Wait
-          for ($i = 0; $i -lt 40 -and (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-          if (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue) { throw 'після видалення завдання лишилося' }
-        timeout-minutes: 5
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.files }}
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-      - name: Публікація в GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          V=$(node -p "require('./kiosk/package.json').version")
-          mapfile -d '' FILES < <(find out \( -name '*.exe' -o -name '*.deb' \) -print0)   # у назвах є пробіли
-          echo "Кіоск $V: ${FILES[*]}"
-          if gh release view "kiosk-v$V" >/dev/null 2>&1; then
-            gh release upload "kiosk-v$V" "${FILES[@]}" --clobber
-          else
-            gh release create "kiosk-v$V" "${FILES[@]}" --target "$GITHUB_SHA" --title "Кіоск ІнфоКлас $V" --notes "Інсталятори кіоску: Windows (.exe) і Linux Mint (.deb). Сервер ІнфоКлас завантажує їх сам: «Комп'ютери» → «⬇ Нова версія з GitHub»." --latest=false
-          fi
+        with: { node-version: 22 }
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund; npm i --no-audit --no-fund electron@${{ matrix.e }}; npx electron --version
+        working-directory: kiosk
+      - if: matrix.mini == '0'
+        shell: bash
+        run: sed -i "/mini\/1','steps'/d" kiosk/test/smoke.js
+      - run: node test/smoke.js
+        working-directory: kiosk

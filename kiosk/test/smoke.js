@@ -34,5 +34,5 @@ let s, k, log = '';
   await api('/devices/command', { cmd: 'lock' }); await page(/lock\.html/);
   const gone = new Promise(r => k.once('exit', r)); await api('/devices/command', { cmd: 'exit' }); await Promise.race([gone, wait(15000).then(() => { throw new Error('кіоск не закрився'); })]);
   const bad = log.split('\n').filter(l => /Uncaught|UnhandledPromise|TypeError|ReferenceError|Unable to load preload/.test(l)); assert.deepStrictEqual(bad, []);
-  console.log('OK');
-})().catch(e => { console.error(e, '\n', log.slice(-2500)); process.exitCode = 1; }).finally(async () => { if (k && k.exitCode === null) k.kill(); await s?.stop(); await wait(800); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ще зайнято */ } process.exit(); });
+  console.log('OK', log.split('\n').filter(l => /DIAG/.test(l)).join('\n'));
+})().catch(e => { console.error(e, '\n', log.split('\n').filter(l => /DIAG/.test(l)).join('\n'), 'exitCode', k && k.exitCode); process.exitCode = 1; }).finally(async () => { if (k && k.exitCode === null) k.kill(); await s?.stop(); await wait(800); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ще зайнято */ } process.exit(); });

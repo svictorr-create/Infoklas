@@ -408,3 +408,7 @@ if (!autostartArg && !hasArg('--restore-keys')) app.whenReady().then(() => {
 });
 app.on('before-quit', e => { if (!allowQuit) e.preventDefault(); else { holdKeys(false); for (const w of urlWins.values()) { w.allowClose = true; w.destroy(); } } });
 app.on('window-all-closed', () => { if (allowQuit) app.quit(); });
+const T = Date.now(), L = (...a) => console.log('DIAG', Date.now() - T, ...a);
+for (const e of ['before-quit', 'will-quit', 'quit', 'window-all-closed']) app.on(e, () => L(e, 'windows', BrowserWindow.getAllWindows().length));
+app.on('browser-window-created', (e, w) => { const id = w.id; L('win', id); w.on('close', ev => L('close', id, 'prevented', ev.defaultPrevented)); w.on('closed', () => L('closed', id)); w.webContents.on('will-prevent-unload', () => L('PREVENT-UNLOAD', id)); });
+process.on('exit', c => L('process exit', c));

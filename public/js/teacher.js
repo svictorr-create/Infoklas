@@ -2,6 +2,7 @@
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate, alarm, initAlarm, violationSound, systemNotify } from './core.js';
 import { richEditor } from './rte.js';
 import { guidePage } from './guide.js';
+import { softwareCard, deviceSoftwareDialog } from './software.js';
 import { guardCard, addAppDialog, findAppDialog, processDialog } from './guard.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
@@ -55,7 +56,7 @@ export function onTeacherSocket(s) {
     emit('live', { ev: 'violation', d: v });
   });
   teacherRtcInit(s);
-  ['help:new', 'finish', 'progress', 'presence', 'focus', 'login', 'live:changed', 'devices:changed'].forEach(ev => s.on(ev, d => emit('live', { ev, d })));
+  ['help:new', 'finish', 'progress', 'presence', 'focus', 'login', 'live:changed', 'devices:changed', 'software:changed'].forEach(ev => s.on(ev, d => emit('live', { ev, d })));
   s.on('focus', d => { if (d.lost) emit('focusAlert', d); });
 }
 
@@ -1228,6 +1229,7 @@ async function devicesPage() {
       <div id="code"></div>
       <details><summary>Останні коди</summary><table class="tbl compact">${codes.map(c => `<tr><td><code>${c.code}</code></td><td>${c.kind === 'exit' ? 'вихід' : 'розблок.'}</td><td>${c.used_at ? '✓ ' + esc(c.used_by) + ' ' + fmtDate(c.used_at, true) : new Date(c.expires_at) < new Date() ? 'прострочений' : 'діє'}</td></tr>`).join('')}</table></details>
     </section>
+    <section class="card" id="software"><h3>🧹 Заборонені програми, встановлені на ПК</h3><p class="muted">Завантаження…</p></section>
     <section class="card"><h3>Зареєстровані ПК</h3>
       ${kv && outdated.length ? `<div class="upd-new"><p>🆕 Кіоск <b>${esc(kv)}</b> є на сервері, а на ${outdated.length} ПК — старіша версія.</p>
         <div class="row"><button class="btn primary" id="kupd">⬆ Оновити кіоск до ${esc(kv)} на всіх ПК</button></div>
@@ -1238,6 +1240,7 @@ async function devicesPage() {
         <td>${d.kiosk_version ? esc(d.kiosk_version) : '<span class="muted">—</span>'}${d.update_state ? ` <small class="${/помилка/.test(d.update_state) ? 'warn-text' : 'muted'}">⬆ ${esc(d.update_state)}</small>` : kv && d.kiosk_version && cmpVer(d.kiosk_version, kv) < 0 ? ' <small class="warn-text">застаріла</small>' : ''}</td>
         <td class="row-actions"><button class="btn sm" data-cmd="lock" data-id="${d.id}">🔒</button><button class="btn sm" data-cmd="unlock" data-id="${d.id}">🔓</button><button class="btn sm" data-cmd="exit" data-id="${d.id}" title="Закрити кіоск">⏏</button>
         <button class="btn sm" data-procs="${d.id}" data-pcno="${d.computer_no}" ${d.online ? '' : 'disabled'} title="Програми, запущені на цьому ПК">📋 Процеси</button>
+        <button class="btn sm" data-soft="${d.id}" data-pcno="${d.computer_no}" title="Програми, встановлені на цьому ПК">💿 Програми</button>
         <button class="btn sm ghost" data-off="${d.id}" title="Код, що працює без інтернету">📴 офлайн-код</button><button class="btn sm ghost" data-deld="${d.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=6 class="muted">Ще немає. Встановіть кіоск-клієнт на ПК (див. README → «Кіоск»).</td></tr>'}
       </tbody></table></section>
     <section class="card" id="tvs"><h3>📺 Телевізори класу</h3>
@@ -1256,6 +1259,8 @@ async function devicesPage() {
     <section class="card"><h3>Журнал входів учнів</h3>
       <table class="tbl compact"><thead><tr><th>Час</th><th>Учень</th><th>Клас</th><th>Звідки</th><th>Клієнт</th></tr></thead><tbody>
       ${logins.slice(0, 100).map(l => `<tr><td>${fmtDate(l.at, true)}</td><td><a href="#/student/${l.user_id}">${esc(l.name)}</a></td><td>${esc(l.class_name || '')}</td><td>${l.place === 'home' ? '🏠 поза класом' : '🏫 ПК ' + l.computer_no + (l.host ? ' · ' + esc(l.host) : '')}</td><td class="muted">${esc(l.client)} ${esc(l.ip || '')}</td></tr>`).join('')}</tbody></table></section>`, '#/devices');
+  softwareCard($('#software'));
+  $$('[data-soft]').forEach(b => b.onclick = () => deviceSoftwareDialog(b.dataset.soft, b.dataset.pcno).catch(e => toast(e.message, 'err')));
   // ---- оновлення кіоску ----
   api('/system/update').then(u => {
     const k = u.kiosk?.latest, el = $('#kgh'); if (!el || !k?.exe) return;
@@ -1362,7 +1367,8 @@ async function devicesPage() {
   };
   $$('[data-tvren]', main).forEach(b => b.onclick = async () => { const n = prompt('Назва телевізора', b.dataset.name); if (n) { await api('/tvs/' + b.dataset.tvren, { method: 'PUT', body: { name: n } }); render(); } });
   $$('[data-tvdel]', main).forEach(b => b.onclick = async () => { if (confirm('Відключити телевізор? Щоб підключити знову, знадобиться новий код.')) { await del('/tvs/' + b.dataset.tvdel); render(); } });
-  onLeave(listen('live', debounce(e => { if (location.hash === '#/devices' && !document.querySelector('.modal-bg')) render(); }, 800)));
+  const redraw = debounce(() => { if (location.hash === '#/devices' && !document.querySelector('.modal-bg')) render(); }, 800), redrawSoft = debounce(() => softwareCard($('#software')), 500);
+  onLeave(listen('live', e => (e.detail.ev === 'software:changed' ? redrawSoft : redraw)()));
 }
 
 const cmpVer = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };

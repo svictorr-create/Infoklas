@@ -113,7 +113,7 @@ async function assets() {
 }
 
 async function main() {
-  const srv = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'server', 'index.js')], { env: { ...process.env, DATA_DIR: DATA, TEACHER_PASSWORD: TPW, PORT: '3000' }, stdio: ['ignore', 'ignore', 'inherit'] });
+  const srv = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'server', 'index.js')], { env: { ...process.env, SOFT_START_MS: 9e6, SOFT_NOTIFY_MS: 9e6, DATA_DIR: DATA, TEACHER_PASSWORD: TPW, PORT: '3000' }, stdio: ['ignore', 'ignore', 'inherit'] });
   const socks = [];
   try {
     for (let i = 0; ; i++) { if (srv.exitCode !== null) throw new Error('сервер не запустився (порт 3000 зайнятий?)'); try { await fetch(LOCAL + '/api/system/ping'); break; } catch { if (i > 50) throw new Error('сервер не відповідає'); await sleep(200); } }
@@ -141,7 +141,12 @@ async function main() {
     const names = ['PC01', 'PC02', 'PC03', 'PC04', 'PC05', 'PC06'];
     for (let i = 1; i <= 6; i++) {
       const d = await fetch(LOCAL + '/api/device/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: 'teacher', password: TPW, computer_no: i, name: 'KAB12-' + names[i - 1] }) }).then(r => r.json());
-      if (i < 6) socks.push(ioc.io(LOCAL, { auth: { deviceKey: d.key, hostname: 'KAB12-' + names[i - 1], version: '1.8.0' }, transports: ['websocket'] }));
+      if (i < 6) socks.push(ioc.io(LOCAL, { auth: { deviceKey: d.key, hostname: 'KAB12-' + names[i - 1], version: '1.9.0' }, transports: ['websocket'] }));
+      if (i < 6) {   // програми, «встановлені» на ПК
+        const soft = (id, scope, name, exe, o) => ({ id, scope, kind: 'program', name, publisher: '', version: '', exes: [exe], path: '', autostart: false, ...o });
+        const have = [soft('reg:HKLM:Chrome', 'machine', 'Google Chrome', 'chrome.exe'), ...(i % 2 ? [soft('reg:HKCU:roblox', 'user', 'Roblox Player', 'RobloxPlayerBeta.exe', { autostart: true })] : []), ...(i === 4 ? [soft('file:C:\\d.exe', 'user', 'Discord.exe', 'discord.exe', { kind: 'file' })] : [])];
+        socks[socks.length - 1].on('device:software-scan', (o, cb) => cb({ items: have, admin: false, partial: false }));
+      }
     }
     const kiosk = (pc, files) => ({ pc, host: 'KAB12-' + names[pc - 1], shot: A.shot, files });
 
@@ -304,6 +309,8 @@ async function main() {
     await shoot(T, 't-lesson-materials.png', { clip: '.card:has(#upf)', pad: 14, marks: [['#upf [name=kind]', 1], ['#upf [name=file]', 2], ['#upf .btn', 3], ['#lnk', 4]] });
     await shoot(T, 't-lesson-questions.png', { clip: '.card:has(#qs)', pad: 14 });
     await T.go('/devices', '#gen'); await T.click('#gen'); await T.waitForSelector('#code *'); await T.waitForTimeout(500);
+    if (await T.$('#sw-scan:not([disabled])')) { await T.click('#sw-scan'); await T.waitForSelector('.sw-row'); }
+    await shoot(T, 't-software.png', { clip: '#software', pad: 8 });
     await shoot(T, 't-devices.png', { fit: true, marks: [['#gen', 1], ['#code', 2], ['#exitall', 3], ['.card:has(> h3:text("Запуск кіоску"))', 4], ['.host-big', 5]] });
     await T.go('/settings', '#ba'); await T.waitForTimeout(2500);
 await shoot(T, 't-settings.png', { clip: '.card:has(#ba)', pad: 14, marks: [['#ba', 1], ['label:has(#cke)', 2]] });

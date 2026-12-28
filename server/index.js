@@ -14,6 +14,7 @@ const Backup = require('./backup');
 const Cleanup = require('./cleanup');
 const Guard = require('./guard');
 const Finder = require('./finder');
+const Soft = require('./software');
 const Violations = require('./violations');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
@@ -1431,7 +1432,8 @@ app.put('/api/settings', auth, teacher, h(req => {
   return { ok: true };
 }));
 
-const sendPolicy = () => io.to('devices').emit('policy', { blocked_apps: setting('blocked_apps', []), apps: appsList(), blocked_sites: blockedSites() });
+let softLater = null;   // список заборонених змінився — перевіряємо встановлені програми знову
+const sendPolicy = () => { clearTimeout(softLater); softLater = setTimeout(softAll, 5000); softLater.unref(); io.to('devices').emit('policy', { blocked_apps: setting('blocked_apps', []), apps: appsList(), blocked_sites: blockedSites() }); };
 
 // ---- Оновлюваний список небажаних сайтів і пошук програми за назвою (guard.js) ----
 const guardInfo = () => ({ cats: Guard.summary(), own: ownSites().length, checked_at: setting('guard_checked', null), auto: setting('guard_auto', true) });
@@ -1496,6 +1498,72 @@ app.get('/api/devices/:id/processes', auth, teacher, ha(async req => {
 app.post('/api/devices/:id/processes/kill', auth, teacher, ha(async req => {
   await askKiosk(+req.params.id, 'device:proc-kill', { pid: +req.body.pid, name: String(req.body.name || '') });
   return { ok: true };
+}));
+
+// ---- Встановлені програми: перевірка, повідомлення і видалення заборонених (software.js, кіоск 1.9.0+) ----
+const softBusy = new Set();
+const softOnline = d => deviceSockets.has(d.id) && cmpVer(d.kiosk_version, '1.9.0') >= 0;
+let softNews = [], softTimer = null;
+// Кілька ПК повідомляють майже одночасно — вчитель отримує одне сповіщення
+function softNotify(pc, text) {
+  softNews.push({ pc, text }); clearTimeout(softTimer);
+  softTimer = setTimeout(() => {
+    const by = new Map(); for (const n of softNews) by.set(n.pc, [...(by.get(n.pc) || []), n.text]); softNews = [];
+    const l = [...by].sort((a, b) => a[0] - b[0]).map(([k, t]) => `ПК ${k} — ${[...new Set(t)].join(', ')}`);
+    notifyTeachers(('🧹 Програми на комп\'ютерах: ' + l.join('; ')).slice(0, 600), '#/devices');
+  }, +process.env.SOFT_NOTIFY_MS || 45000); softTimer.unref();
+}
+async function softApply(d, sock, { found, remove }) {
+  for (const f of found) softNotify(d.computer_no, f.fresh ? `нова програма ${f.title}` : `заборонена програма ${f.title}`);
+  for (const r of remove) {   // по одній: довге видалення не затримує результат решти
+    let x; try { const a = await sock.timeout(180000).emitWithAck('device:software-remove', { ids: [r.item] }); x = a?.error ? { ok: false, error: a.error } : a?.results?.[0]; } catch { break; }   // зник зв'язок — спробуємо після наступної перевірки
+    Soft.result(r.id, !!x?.ok, x?.error, r.who, d.computer_no, r.title);
+    if (r.who === 'auto' || !x?.ok) softNotify(d.computer_no, x?.ok ? `видалено ${r.title}` : `не вдалося видалити ${r.title}`);
+    io.to('teacher').emit('software:changed');
+  }
+}
+// full — разом із пошуком завантажених файлів; він навантажує диск, тож за розкладом — раз на годину
+async function softScan(id, full = true) {
+  const d = get('SELECT * FROM devices WHERE id=?', id), sock = d && io.sockets.sockets.get(deviceSockets.get(id));
+  if (!sock || !softOnline(d) || softBusy.has(id)) return false;
+  softBusy.add(id);
+  try {
+    let r; try { r = await sock.timeout(120000).emitWithAck('device:software-scan', { files: full ? Soft.files() : [] }); if (r && !full) r.partial = true; } catch { r = { error: 'ПК не відповів' }; }
+    if (r?.error || !Array.isArray(r?.items)) { run('UPDATE devices SET software_error=? WHERE id=?', String(r?.error || 'некоректна відповідь').slice(0, 200), id); return false; }
+    await softApply(d, sock, Soft.ingest(d, r, appsList()));
+    return true;
+  } finally { softBusy.delete(id); io.to('teacher').emit('software:changed'); }
+}
+const softAll = (full = true) => { for (const id of deviceSockets.keys()) softScan(id, full).catch(e => console.error('Перевірка програм:', e.message)); };
+let softTick = 0; setInterval(() => softAll(++softTick % 4 === 0), 15 * 60000).unref();
+app.get('/api/software', auth, teacher, h(() => ({ ...Soft.overview(appsList()), pcs: all('SELECT id, computer_no, kiosk_version, software_at, software_error, software_admin, service_at FROM devices ORDER BY computer_no').map(d => ({ ...d, online: deviceSockets.has(d.id), ready: softOnline(d), busy: softBusy.has(d.id) })) })));
+app.put('/api/software', auth, teacher, h(req => { setSetting('software_auto', !!req.body.auto); setSetting('software_auto_new', !!(req.body.auto && req.body.auto_new)); if (Soft.auto()) softAll(); return { ok: true }; }));
+app.post('/api/software/scan', auth, teacher, ha(async () => { const ids = [...deviceSockets.keys()].filter(id => softOnline(get('SELECT * FROM devices WHERE id=?', id) || {})); return { asked: ids.length, ok: (await Promise.all(ids.map(softScan))).filter(Boolean).length }; }));
+app.post('/api/software/remove', auth, teacher, h(req => {
+  const devs = new Set(); let user = 0, machine = 0;
+  for (const id of (Array.isArray(req.body.ids) ? req.body.ids : []).slice(0, 2000)) { const r = get('SELECT device_id, scope FROM software WHERE id=?', +id); if (!r) continue; Soft.want(+id); if (r.scope === 'user') { user++; devs.add(r.device_id); } else {
+      const x = get('SELECT s.item, s.name, d.computer_no FROM software s JOIN devices d ON d.id=s.device_id WHERE s.id=?', +id);
+      if (x.item.startsWith('reg:HKLM')) machine++; else Soft.result(+id, false, 'встановлено для всіх користувачів — видаліть з Менеджера програм (запис адміністратора)', 'teacher', x.computer_no, x.name);   // Linux: служби немає
+    } }
+  for (const id of devs) softScan(id).catch(() => {});
+  io.to('teacher').emit('software:changed');
+  return { user, machine };
+}));
+app.post('/api/software/cancel', auth, teacher, h(req => { for (const id of (Array.isArray(req.body.ids) ? req.body.ids : [])) run('UPDATE software SET wanted=NULL WHERE id=?', +id); return { ok: true }; }));
+app.post('/api/software/allow', auth, teacher, h(req => { Soft.allow(String(req.body.title || ''), req.body.on !== false); return { ok: true }; }));
+app.get('/api/devices/:id/software', auth, teacher, h(req => { const d = get('SELECT computer_no, name, software_at FROM devices WHERE id=?', req.params.id); if (!d) bad('Пристрій не знайдено'); return { ...d, items: Soft.ofDevice(req.params.id, appsList()) }; }));
+// Служба на ПК (від імені системи) забирає, що видалити з програм «для всіх користувачів»
+app.get('/api/device/service', h(req => {
+  const d = deviceByKey(String(req.query.key || '')); if (!d) { const e = new Error('Пристрій не зареєстровано'); e.status = 403; throw e; }
+  run('UPDATE devices SET service_at=CURRENT_TIMESTAMP WHERE id=?', d.id);
+  return { remove: all("SELECT item FROM software WHERE device_id=? AND scope='machine' AND wanted IS NOT NULL AND item LIKE 'reg:HKLM%'", d.id).map(r => r.item) };
+}));
+app.post('/api/device/service-result', h(req => {
+  const d = deviceByKey(String(req.body.key || '')); if (!d) bad('Пристрій не зареєстровано');
+  const r = get("SELECT * FROM software WHERE device_id=? AND item=? AND scope='machine' AND wanted IS NOT NULL", d.id, String(req.body.id || '')); if (!r) return { ok: true };
+  Soft.result(r.id, !!req.body.ok, req.body.error, r.wanted, d.computer_no, r.name);
+  softNotify(d.computer_no, req.body.ok ? `видалено ${r.name}` : `не вдалося видалити ${r.name}`);
+  io.to('teacher').emit('software:changed'); return { ok: true };
 }));
 
 app.get('/api/devices', auth, teacher, h(() => all('SELECT id, computer_no, name, locked, last_seen, hotp_counter, kiosk_version, update_wanted, update_state FROM devices ORDER BY computer_no').map(d => ({ ...d, online: deviceSockets.has(d.id) }))));
@@ -2047,6 +2115,7 @@ io.on('connection', socket => {
         if (get("SELECT 1 FROM sessions WHERE status='active'")) { notifyTeachers(`⚠️ ПК ${d.computer_no}: кіоск зник під час уроку (закрито, перезавантаження або немає мережі)`); violation(d.computer_no, 'exit', ''); }
       }, 15000);
     });
+    setTimeout(() => softScan(d.id).catch(e => console.error('Перевірка програм:', e.message)), +process.env.SOFT_START_MS || 20000).unref();   // перевірка після кожного ввімкнення ПК
     socket.on('device:locked', locked => { run('UPDATE devices SET locked=? WHERE id=?', locked ? 1 : 0, d.id); io.to('teacher').emit('devices:changed'); });
     socket.on('device:killed', name => violation(d.computer_no, 'app', name));   // кіоски до 1.8.0
     socket.on('device:violation', v => { if (['app', 'ai', 'site'].includes(v?.kind)) violation(d.computer_no, v.kind, v.detail, v.host); });

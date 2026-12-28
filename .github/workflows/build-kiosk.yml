@@ -35,6 +35,9 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: Перевірка диспетчера завдань на цій ОС
         run: node test/procs.js
+      - name: Пошук і видалення встановлених програм на цій ОС
+        run: node test/software.js
+        timeout-minutes: 6
       - name: Пошук програми за ярликом меню «Пуск»
         if: runner.os == 'Windows'
         run: npx electron test/links.js
@@ -50,6 +53,21 @@ jobs:
           xvfb-run -a sh -c 'openbox & sleep 2; npx electron --no-sandbox test/titles.js'
         timeout-minutes: 4
       - run: ${{ matrix.cmd }}
+      - name: Інсталятор створює службу видалення програм
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem dist\*.exe | Select-Object -First 1).FullName
+          Start-Process $exe -ArgumentList '/S' -Wait
+          $dir = "$env:ProgramFiles\InfoKlas Kiosk"
+          if (-not (Test-Path "$dir\resources\software.ps1")) { throw 'немає software.ps1' }
+          $t = Get-ScheduledTask 'InfoKlas Kiosk Service'; $t.Actions | Format-List Execute, Arguments; $t.Principal.UserId
+          if ($t.Actions[0].Arguments -notlike "*$dir\resources\software.ps1*") { throw 'завдання вказує не туди' }
+          Start-Process $exe -ArgumentList '/S' -Wait   # оновлення поверх
+          if (-not (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue)) { throw 'після оновлення завдання зникло' }
+          Start-Process "$dir\Uninstall InfoKlas Kiosk.exe" -ArgumentList '/S' -Wait; Start-Sleep 15
+          if (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue) { throw 'після видалення завдання лишилося' }
+        timeout-minutes: 5
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

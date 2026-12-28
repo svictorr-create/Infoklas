@@ -19,6 +19,7 @@ const os = require('os');
 const HOSTNAME = os.hostname(); // ім'я комп'ютера в Windows / Linux
 const platform = require('./platform');
 if (platform.isWin) platform.setLinkReader(f => shell.readShortcutLink(f));
+const software = require('./software');
 const { io } = require('socket.io-client');
 
 /*
@@ -200,6 +201,9 @@ function connect() {
   // Диспетчер завдань вчителя: список процесів сеансу учня і завершення вибраного
   socket.on('device:procs', (o, cb) => { if (typeof cb === 'function') platform.details(procs => cb({ procs })); });
   socket.on('device:proc-kill', (o, cb) => { if (typeof cb === 'function') platform.killByTeacher(o || {}, cb); });
+  // Встановлені програми: список для вчителя і видалення заборонених із профілю учня
+  socket.on('device:software-scan', async (o, cb) => { if (typeof cb === 'function') try { cb(await software.scan([].concat(o?.files || []).map(String))); } catch (e) { cb({ error: e.message }); } });
+  socket.on('device:software-remove', async (o, cb) => { if (typeof cb === 'function') try { cb({ results: await software.remove([].concat(o?.ids || []).map(String).slice(0, 50)) }); } catch (e) { cb({ error: e.message }); } });
   socket.on('lab:mode', m => {
     labMode = m.mode || 'none';
     if (locked) return;

@@ -515,3 +515,8 @@ body.along-on { padding-top: 42px; }
   .folder-lesson tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--line, #e6eaf3); }
   .folder-lesson td { border: 0; padding: 3px 0; } .folder-lesson td:first-child, .folder-lesson td.row-actions { flex: 1 0 100%; text-align: left; }
 }
+/* Встановлені програми на ПК */
+.sw-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.sw-main { min-width: 0; overflow-wrap: anywhere; } .sw-main > div { margin-top: 5px; font-size: 14px; } .sw-row .row-actions { flex: none; }
+.sw-scroll { max-height: 60vh; overflow: auto; margin-top: 10px; } #software details { margin-top: 10px; } #software h4 { margin: 16px 0 6px; }
+@media (max-width: 640px) { .sw-row { flex-direction: column; } }

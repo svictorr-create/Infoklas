@@ -1,6 +1,6 @@
 {
   "name": "infoklas-kiosk",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "author": "school",
   "homepage": "https://example.org/infoklas",
   "description": "ІнфоКлас — кіоск-клієнт (Lockdown) для учнівських комп'ютерів",
@@ -24,11 +24,18 @@
       "main.js",
       "preload.js",
       "platform.js",
+      "software.js",
       "lock.html",
       "setup.html"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "extraResources": [
+        {
+          "from": "windows/software.ps1",
+          "to": "software.ps1"
+        }
+      ]
     },
     "linux": {
       "target": [
@@ -42,7 +49,8 @@
     "nsis": {
       "perMachine": true,
       "oneClick": false,
-      "allowToChangeInstallationDirectory": false
+      "allowToChangeInstallationDirectory": false,
+      "include": "windows/installer.nsh"
     },
     "publish": null
   }

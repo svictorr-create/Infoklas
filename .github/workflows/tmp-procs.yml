@@ -6,10 +6,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: powershell
+        env: { T: '${{ secrets.GITHUB_TOKEN }}' }
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $PSVersionTable.PSVersion.ToString()
-          $ProgressPreference="SilentlyContinue"
-          Invoke-WebRequest -UseBasicParsing https://github.com/svictorr-create/Infoklas/releases/download/kiosk-v1.6.1/InfoKlas.Kiosk.Setup.1.6.1.exe -OutFile k.exe
-          $env:KEXE="$PWD\k.exe"
-          foreach($c in "fresh","old","api403","offline"){ powershell -NoProfile -ExecutionPolicy Bypass -File t\menu.ps1 $PWD $c "$env:TEMP\mw" }
+          try { $null = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/svictorr-create/Infoklas/releases" ; "anon ok" } catch { "anon: $($_.Exception.Message)" }
+          $t=[IO.File]::ReadAllText("$PWD\deploy\windows\install-server.ps1"); $i=$t.IndexOf("function Newer("); $j=$t.IndexOf('$Latest = $null')
+          $b=$t.Substring($i,$j-$i).Replace('"User-Agent" = "InfoKlas" }','"User-Agent" = "InfoKlas"; Authorization = "Bearer $env:T" }')
+          . ([scriptblock]::Create($b)); $r=Get-Latest; "RESULT $($r.Server) [$($r.ServerDate)] $($r.Kiosk) [$($r.KioskDate)]"

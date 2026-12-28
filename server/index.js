@@ -1404,7 +1404,7 @@ app.post('/api/notifications/read', auth, h(req => { run('UPDATE notifications S
 // ======================================================================
 // Налаштування, кіоск-пристрої, коди розблокування
 // ======================================================================
-app.get('/api/settings', auth, teacher, h(() => ({ computers: setting('computers', 10), blocked_apps: setting('blocked_apps', []), unlock_ttl: setting('unlock_ttl', 15), close_kiosk_on_end: setting('close_kiosk_on_end', true), unlock_on_start: setting('unlock_on_start', true), apps_text: setting('allowed_apps_text', Apps.DEFAULT_APPS_TEXT), ai_services_text: setting('ai_services_text', AI.DEFAULT_SERVICES_TEXT), sites_text: setting('blocked_sites_text', Sites.DEFAULT_SITES_TEXT) })));
+app.get('/api/settings', auth, teacher, h(() => ({ computers: setting('computers', 10), blocked_apps: setting('blocked_apps', []), unlock_ttl: setting('unlock_ttl', 15), close_kiosk_on_end: setting('close_kiosk_on_end', true), unlock_on_start: setting('unlock_on_start', true), apps_text: Apps.plainText(setting('allowed_apps_text', Apps.DEFAULT_APPS_TEXT), Apps.APP_ICONS), ai_services_text: AI.servicesPlain(setting('ai_services_text', AI.DEFAULT_SERVICES_TEXT)), sites_text: setting('blocked_sites_text', Sites.DEFAULT_SITES_TEXT) })));
 app.put('/api/settings', auth, teacher, h(req => {
   const b = req.body;
   if (b.computers != null) setSetting('computers', Math.max(1, Math.min(60, parseInt(b.computers, 10) || 1)));

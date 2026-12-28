@@ -21,6 +21,8 @@ const DEFAULT_SERVICES_TEXT = [
   '🧠 Claude | https://claude.ai',
 ].join('\n');
 
+const { iconMap, plainText } = require('./apps');
+const SERVICE_ICONS = iconMap(DEFAULT_SERVICES_TEXT);
 function parseServices(text) {
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -29,9 +31,10 @@ function parseServices(text) {
     const [title, url = ''] = line.split('|').map(s => s.trim());
     if (!/^https?:\/\//i.test(url)) continue;
     const m = /^(\p{Extended_Pictographic}️?)\s*(.+)$/u.exec(title || '');
-    out.push({ id: 'ai' + (out.length + 1), icon: m ? m[1] : '🤖', name: (m ? m[2] : title || url).trim(), url });
+    const name = (m ? m[2] : title || url).trim();
+    out.push({ id: 'ai' + (out.length + 1), icon: m ? m[1] : SERVICE_ICONS.get(name.toLowerCase()) || '🤖', name, url });
   }
   return out;
 }
 
-module.exports = { LEVELS, norm, DEFAULT_SERVICES_TEXT, parseServices };
+module.exports = { LEVELS, norm, DEFAULT_SERVICES_TEXT, parseServices, servicesPlain: t => plainText(t, SERVICE_ICONS) };

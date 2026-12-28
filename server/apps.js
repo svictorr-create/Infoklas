@@ -27,6 +27,13 @@ const DEFAULT_APPS_TEXT = [
   '🧮 Калькулятор | calc.exe | gnome-calculator; galculator',
 ].join('\n');
 
+// Іконки відомих програм: у налаштуваннях їх не видно (там простий текст), а на кнопках учня вони є
+const ICON = /^(\p{Extended_Pictographic}\uFE0F?)\s*(.+)$/u;
+const iconMap = text => new Map(text.split('\n').map(l => ICON.exec(l.split('|')[0].trim())).filter(Boolean).map(m => [m[2].trim().toLowerCase(), m[1]]));
+/** Текст для поля налаштувань: без іконок перед відомими назвами (іконку, яку вчитель додав до своєї програми, лишаємо) */
+const plainText = (text, icons) => String(text).split('\n').map(l => { const m = ICON.exec(l.trim()); return m && icons.has(m[2].split('|')[0].trim().toLowerCase()) ? m[2] : l; }).join('\n');
+const APP_ICONS = iconMap(DEFAULT_APPS_TEXT);
+
 function parseApps(text) {
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -35,7 +42,7 @@ function parseApps(text) {
     const [title, win = '', lin = ''] = line.split('|').map(s => s.trim());
     if (!title) continue;
     const m = /^(\p{Extended_Pictographic}\uFE0F?)\s*(.+)$/u.exec(title);
-    const icon = m ? m[1] : '🧰', name = (m ? m[2] : title).trim();
+    const name = (m ? m[2] : title).trim(), icon = m ? m[1] : APP_ICONS.get(name.toLowerCase()) || '🧰';
     const list = s => s.split(';').map(x => x.trim()).filter(Boolean);
     out.push({ id: 'app' + (out.length + 1), name, icon, win: list(win), linux: list(lin) });
   }
@@ -43,4 +50,4 @@ function parseApps(text) {
 }
 const appsToText = apps => apps.map(a => `${a.icon} ${a.name} | ${a.win.join('; ')} | ${a.linux.join('; ')}`).join('\n');
 
-module.exports = { DEFAULT_APPS_TEXT, parseApps, appsToText };
+module.exports = { iconMap, plainText, APP_ICONS, DEFAULT_APPS_TEXT, parseApps, appsToText };

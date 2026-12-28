@@ -599,6 +599,7 @@ async function livePage(id) {
 
   const total = L.lesson?.steps.length || 0;
   const progressOf = st => st.steps.length;
+  let stopKeys = () => {};   // оголошено до відновлення режиму: сторінку можуть відкрити, коли показ уже йде
   let alongUpdate = null; // 👣 оновлення панелі «Виконуємо разом» після кожного оновлення даних уроку
 
   bindSound(main);
@@ -857,7 +858,6 @@ async function livePage(id) {
     const v = () => { const vid = $('#pstage video'); if (vid) { vid.controls = true; vid.onplay = vid.onpause = vid.onseeked = () => { demo.playing = !vid.paused; demo.time = vid.currentTime; send(); }; } };
     await draw2(); v();
   }
-  let stopKeys = () => {};
 
   // 👣 Виконуємо разом: учні НЕ блокуються — працюють на своїх ПК і повторюють за вчителем.
   // Вчитель бачить той самий текст кроку, що й учні, і скільки учнів уже його виконали;

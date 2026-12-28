@@ -509,3 +509,9 @@ body.along-on { padding-top: 42px; }
 #viols, .viol-list { max-height: 340px; overflow-y: auto; } .viol-card .switch { font-size: .88em; }
 .viol-badge { background: var(--bad); color: #fff; border-radius: 9px; padding: 1px 7px; font-size: .8em; font-weight: 700; }
 .viol-mine { border-left: 4px solid var(--bad); }
+/* Папка учня на телефоні: кнопки «Переглянути» і «⬇» — під назвою файлу, а не за краєм екрана */
+@media (max-width: 640px) {
+  .folder-lesson table, .folder-lesson tbody { display: block; }
+  .folder-lesson tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--line, #e6eaf3); }
+  .folder-lesson td { border: 0; padding: 3px 0; } .folder-lesson td:first-child, .folder-lesson td.row-actions { flex: 1 0 100%; text-align: left; }
+}

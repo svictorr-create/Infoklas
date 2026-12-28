@@ -1,5 +1,5 @@
 // Кабінет учня
-import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber } from './core.js';
+import { state, api, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, beep, pcNumber, isoDate } from './core.js';
 import { initStudentDemo, applyMode, alongStepId, openNotesFile, notesIcon } from './demo.js';
 window.addEventListener('infoklas:along', () => drawSteps());
 
@@ -653,7 +653,7 @@ async function homeworkPage() {
     ${d.homework.length ? d.homework.map(h => `
       <section class="card hw ${h.submitted ? 'done' : ''}">
         <div class="hw-head"><b>${esc(h.lesson_title || 'Завдання')}</b>
-          ${h.due ? `<span class="due ${!h.submitted && h.due < new Date().toISOString().slice(0, 10) ? 'late' : ''}">до ${fmtDate(h.due)}</span>` : ''}
+          ${h.due ? `<span class="due ${!h.submitted && h.due < isoDate() ? 'late' : ''}">до ${fmtDate(h.due)}</span>` : ''}
           ${h.submitted ? `<span class="ok-text">✓ здано ${fmtDate(h.submitted, true)}</span>` : ''}</div>
         <div>${md(h.text)}</div>
         ${h.lesson_id ? `<a href="#/lesson/${h.lesson_id}">📖 Матеріали уроку</a>` : ''}

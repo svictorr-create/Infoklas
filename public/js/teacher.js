@@ -1,5 +1,5 @@
 // Кабінет вчителя
-import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard } from './core.js';
+import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate } from './core.js';
 import { richEditor } from './rte.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
@@ -112,7 +112,7 @@ async function startLessonDialog(classId) {
   };
   $('#miss', m.el).onclick = async () => {
     const reason = prompt('Причина (напр. «Повітряна тривога»)', 'Повітряна тривога'); if (reason === null) return;
-    const date = prompt('Дата (РРРР-ММ-ДД)', new Date().toISOString().slice(0, 10)); if (!date) return;
+    const date = prompt('Дата (РРРР-ММ-ДД)', isoDate()); if (!date) return;
     await api('/sessions/missed', { body: { class_id: classId, lesson_id: +$('#ls', m.el).value, date, reason } });
     toast('Записано. Учні побачать урок у списку «Треба наздогнати».'); m.close();
   };
@@ -1134,7 +1134,7 @@ async function homeworkPage() {
     richEditor($('#ht', m.el));
     $('#hc', m.el).onchange = loadL; await loadL();
     $('#hl', m.el).onchange = async e => { if (e.target.value && !$('#ht', m.el).value) { const l = await api('/lessons/' + e.target.value); $('#ht', m.el).value = l.homework || ''; } };
-    const d = new Date(); d.setDate(d.getDate() + 7); $('#hd', m.el).value = d.toISOString().slice(0, 10);
+    const d = new Date(); d.setDate(d.getDate() + 7); $('#hd', m.el).value = isoDate(d);
     $('#ok', m.el).onclick = async () => { await api('/homework', { body: { class_id: +$('#hc', m.el).value, lesson_id: +$('#hl', m.el).value || null, text: $('#ht', m.el).value, due: $('#hd', m.el).value } }); m.close(); render(); };
   };
 }

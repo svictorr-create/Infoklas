@@ -243,6 +243,11 @@ if (!all('PRAGMA table_info(users)').some(c => c.name === 'pc_logout_at')) db.ex
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'tok_ver')) db.exec('ALTER TABLE users ADD COLUMN tok_ver INTEGER NOT NULL DEFAULT 0');
 // Адреса, з якої востаннє підключався кіоск (для серверів поза школою: звідси — «ПК класу»)
 if (!all('PRAGMA table_info(devices)').some(c => c.name === 'ip')) db.exec('ALTER TABLE devices ADD COLUMN ip TEXT');
+// Останній використаний офлайн-код (HOTP): він і всі попередні більше не діють
+if (!all('PRAGMA table_info(devices)').some(c => c.name === 'hotp_used')) {
+  db.exec('ALTER TABLE devices ADD COLUMN hotp_used INTEGER NOT NULL DEFAULT 0');
+  db.exec('UPDATE devices SET hotp_used=MAX(hotp_counter-1, 0)');   // останній виданий код ще можна використати
+}
 // Індивідуальна програма учня (індивідуальна / сімейна форма навчання): власний курс замість курсу класу
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'course_id')) db.exec('ALTER TABLE users ADD COLUMN course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL');
 if (!all('PRAGMA table_info(users)').some(c => c.name === 'study_form')) db.exec("ALTER TABLE users ADD COLUMN study_form TEXT DEFAULT 'class'");

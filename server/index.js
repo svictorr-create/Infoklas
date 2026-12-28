@@ -11,6 +11,7 @@ const { all, get, run, tx, setting, setSetting, DATA_DIR, newPin } = require('./
 const U = require('./util');
 const Sec = require('./security');
 const Backup = require('./backup');
+const Cleanup = require('./cleanup');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
 const Names = require('./names');
@@ -773,6 +774,15 @@ function closeKiosksAfterLesson() {
   for (const id of deviceSockets.keys()) expectedExit.add(id);
   io.to('devices').emit('device:exit', { reason: 'lesson-end' }); // кіоски з автозапуску лише блокуються
 }
+// Забутий урок завершується сам через 4 години: інакше кіоски лишаються відкритими, а автооновлення й прибирання не працюють
+const FORGOTTEN_HOURS = 4;
+function endForgotten() {
+  for (const s of all(`SELECT s.id, c.name FROM sessions s JOIN classes c ON c.id=s.class_id WHERE s.status='active' AND s.started_at < datetime('now', '-${FORGOTTEN_HOURS} hours')`)) {
+    endSession(s.id, true);
+    notifyTeachers(`🏁 Урок (${s.name}) завершено автоматично: він тривав понад ${FORGOTTEN_HOURS} години`, `#/live/${s.id}`);
+  }
+}
+setTimeout(endForgotten, 15000).unref(); setInterval(endForgotten, 5 * 60000).unref();
 app.post('/api/sessions/:id/end', auth, teacher, h(req => { endSession(+req.params.id, req.body.close_sessions !== false); return { ok: true }; }));
 // Урок зірвано/не відбувся (повітряна тривога тощо) — фіксуємо, прогрес не втрачається
 app.post('/api/sessions/:id/cancel', auth, teacher, h(req => {
@@ -1740,23 +1750,29 @@ app.post('/api/device/update-result', h(req => {
   return { ok: true };
 }));
 
+const unlockLimit = new Sec.Limiter({ free: 10, firstMs: 30000, maxMs: 5 * 60000, forgetMs: 30 * 60000 });
 app.post('/api/device/unlock', h(req => {
   const d = deviceByKey(req.body.key); if (!d) bad('Пристрій не зареєстровано');
+  tooMany(unlockLimit, d.id);
   const code = String(req.body.code || '').trim();
   const c = get('SELECT * FROM unlock_codes WHERE code=?', code);
   if (c && !c.used_at && c.expires_at > new Date().toISOString()) {
     run('UPDATE unlock_codes SET used_at=CURRENT_TIMESTAMP, used_by=? WHERE code=?', 'ПК ' + d.computer_no, code);
     run('UPDATE devices SET locked=0 WHERE id=?', d.id);
+    unlockLimit.ok(d.id);
     if (c.kind === 'exit') expectedExit.add(d.id);
     notifyTeachers(`🔓 ПК ${d.computer_no} розблоковано одноразовим кодом${c.kind === 'exit' ? ' (сервісний вихід)' : ''}`);
     return { ok: true, kind: c.kind };
   }
-  for (let i = d.hotp_counter - 5; i <= d.hotp_counter + 20; i++) {
-    if (i > 0 && U.hotp(d.hotp_secret, i) === code) {
-      run('UPDATE devices SET locked=0, hotp_counter=MAX(hotp_counter,?) WHERE id=?', i, d.id);
+  // Лише видані й ще не використані коди: кожен діє один раз
+  for (let i = Math.max(d.hotp_used + 1, d.hotp_counter - 5); i <= d.hotp_counter; i++) {
+    if (U.hotp(d.hotp_secret, i) === code) {
+      run('UPDATE devices SET locked=0, hotp_used=? WHERE id=?', i, d.id);
+      unlockLimit.ok(d.id);
       return { ok: true, kind: 'unlock', counter: i };
     }
   }
+  unlockLimit.fail(d.id);
   bad('Код невірний, вже використаний або прострочений');
 }));
 app.get('/api/device/state', h(req => {
@@ -1973,5 +1989,6 @@ io.on('connection', socket => {
   });
 });
 
-Backup.start(() => !!get("SELECT 1 FROM sessions WHERE status='active'"));
+const lessonNow = () => !!get("SELECT 1 FROM sessions WHERE status='active'");
+Backup.start(lessonNow); Cleanup.start(lessonNow);
 server.listen(PORT, () => console.log(`Навчальна система запущена: http://localhost:${PORT}`));

@@ -5,11 +5,11 @@
 const fs = require('fs');
 const path = require('path');
 const { db, DATA_DIR } = require('./db');
+const { today: stamp } = require('./util');
 
 const DIR = path.join(DATA_DIR, 'backup', 'auto');
 const KEEP = 14, DAY = 24 * 3600000;
 const list = () => { try { return fs.readdirSync(DIR).filter(n => /^\d{4}-\d\d-\d\d$/.test(n)).sort(); } catch { return []; } };
-const stamp = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 function backupNow() {
   const dir = path.join(DIR, stamp()), file = path.join(dir, 'school.db'), tmp = path.join(DIR, 'tmp-school.db');

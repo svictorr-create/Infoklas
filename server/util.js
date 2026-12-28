@@ -76,8 +76,9 @@ function hotp(secretHex, counter, digits = 6) {
   return String(code % 10 ** digits).padStart(digits, '0');
 }
 
-function today() { return new Date().toISOString().slice(0, 10); }
-function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); }
+// Дата за місцевим часом сервера (не UTC — інакше одразу після півночі виходила б учорашня)
+function today() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
+function addDays(d, n) { const x = new Date(d); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
 
 // Пароль вчителя у файлі даних — щоб скрипт встановлення сервера міг показати його, якщо вчитель забув.
 // У Windows доступ до файлу лише в адміністраторів і служби (SYSTEM).

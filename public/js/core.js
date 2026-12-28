@@ -141,6 +141,8 @@ document.addEventListener('click', e => {
 });
 export function confirmBox(text) { return Promise.resolve(window.confirm(text)); }
 
+// РРРР-ММ-ДД за місцевим часом (toISOString дає UTC — після півночі це ще вчора)
+export const isoDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export function fmtDate(s, withTime = false) {
   if (!s) return '';
   const d = new Date(s.includes('T') || s.length <= 10 ? s : s.replace(' ', 'T') + 'Z');

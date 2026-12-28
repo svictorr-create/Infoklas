@@ -330,13 +330,45 @@ Set-Reg "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" "HideF
 Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization" "NoLockScreen" 1
 
 $wl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+# Пароль автовходу — у захищеному сховищі Windows (секрет LSA, як робить Sysinternals Autologon), а не відкритим текстом у реєстрі
+$lsaCode = @'
+using System; using System.Runtime.InteropServices;
+public static class InfoKlasLsa {
+  [StructLayout(LayoutKind.Sequential)] struct US { public ushort Length, MaximumLength; public IntPtr Buffer; }
+  [StructLayout(LayoutKind.Sequential)] struct OA { public int Length; public IntPtr RootDirectory, ObjectName; public uint Attributes; public IntPtr SecurityDescriptor, SecurityQualityOfService; }
+  [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref OA attrs, uint access, out IntPtr policy);
+  [DllImport("advapi32.dll")] static extern uint LsaStorePrivateData(IntPtr policy, ref US key, ref US data);
+  [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
+  [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+  static US Str(string s) { US u = new US(); u.Buffer = Marshal.StringToHGlobalUni(s); u.Length = (ushort)(s.Length * 2); u.MaximumLength = (ushort)(s.Length * 2 + 2); return u; }
+  static void Check(uint st) { if (st != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(st)); }
+  public static void Store(string key, string value) {
+    OA oa = new OA(); oa.Length = Marshal.SizeOf(typeof(OA)); IntPtr p;
+    Check(LsaOpenPolicy(IntPtr.Zero, ref oa, 0x20, out p));   // POLICY_CREATE_SECRET
+    US k = Str(key), v = Str(value);
+    try { Check(LsaStorePrivateData(p, ref k, ref v)); }
+    finally { Marshal.ZeroFreeGlobalAllocUnicode(v.Buffer); Marshal.FreeHGlobal(k.Buffer); LsaClose(p); }
+  }
+}
+'@
+# Автовхід у цей запис уже ввімкнено раніше — лишаємо його з новим паролем
+if (-not $AutoLogin -and $For -eq "student") {
+  $w = Get-ItemProperty $wl -ErrorAction SilentlyContinue
+  if ("$($w.AutoAdminLogon)" -eq "1" -and $w.DefaultUserName -eq $Student) { $AutoLogin = $true }
+}
 if ($AutoLogin) {
-  # Увага: пароль автовходу зберігається в реєстрі. Безпечніше — утиліта Sysinternals Autologon.
   $plainPw = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw))
   Set-Reg $wl "AutoAdminLogon" "1" "String"
   Set-Reg $wl "DefaultUserName" $Student "String"
   Set-Reg $wl "DefaultDomainName" $env:COMPUTERNAME "String"
-  Set-Reg $wl "DefaultPassword" $plainPw "String"
+  try {
+    if (-not ("InfoKlasLsa" -as [type])) { Add-Type -TypeDefinition $lsaCode }
+    [InfoKlasLsa]::Store("DefaultPassword", $plainPw)
+    Remove-ItemProperty -Path $wl -Name "DefaultPassword" -ErrorAction SilentlyContinue   # відкритий пароль зі старих версій
+  } catch {
+    Set-Reg $wl "DefaultPassword" $plainPw "String"
+    Write-Host "   УВАГА: захищене сховище недоступне ($($_.Exception.Message)) — пароль автовходу збережено в реєстрі відкрито." -ForegroundColor Yellow
+  }
   Write-Host "   Автовхід у '$Student' увімкнено."
 }
 

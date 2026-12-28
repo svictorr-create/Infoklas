@@ -65,7 +65,8 @@ jobs:
           if ($t.Actions[0].Arguments -notlike "*$dir\resources\software.ps1*") { throw 'завдання вказує не туди' }
           Start-Process $exe -ArgumentList '/S' -Wait   # оновлення поверх
           if (-not (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue)) { throw 'після оновлення завдання зникло' }
-          Start-Process "$dir\Uninstall InfoKlas Kiosk.exe" -ArgumentList '/S' -Wait; Start-Sleep 15
+          Start-Process "$dir\Uninstall InfoKlas Kiosk.exe" -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 40 -and (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
           if (Get-ScheduledTask 'InfoKlas Kiosk Service' -ErrorAction SilentlyContinue) { throw 'після видалення завдання лишилося' }
         timeout-minutes: 5
       - uses: actions/upload-artifact@v4

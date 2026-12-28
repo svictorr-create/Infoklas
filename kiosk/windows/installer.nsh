@@ -5,7 +5,8 @@
 !macroend
 !macro customUnInstall
   ${ifNot} ${isUpdated}
-    nsExec::Exec '"$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\software.ps1" -Mode uninstall'
+    ; the script may already be deleted at this point, so use the built-in tool
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /F /TN "InfoKlas Kiosk Service"'
     Pop $0
   ${endIf}
 !macroend

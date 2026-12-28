@@ -1,6 +1,7 @@
 // Кабінет вчителя
 import { state, api, put, del, $, $$, esc, md, route, render, toast, modal, fmtDate, STATES, onLeave, pcNumber, plainText, YT_RE, VIDEO_RE, setLeaveGuard, isoDate } from './core.js';
 import { richEditor } from './rte.js';
+import { guardCard, findAppDialog, processDialog } from './guard.js';
 import { teacherRtcInit, startScreenShare, stopScreenShare, isSharing, viewerCount, renderMaterial, pdfPageImage, openNotesFile, notesIcon } from './demo.js';
 
 let shellFn = null;
@@ -595,7 +596,7 @@ async function livePage(id) {
       const lost = g.some(st => st.focusLost);
       const k = L.kiosks?.[pc];
       html += `<div class="pc ${g.length ? '' : 'empty'} ${on ? 'on' : ''} ${helpOpen ? 'help' : ''} ${fin ? 'fin' : ''} ${lost ? 'lost' : ''}" data-pc="${pc}">
-        <div class="pc-top"><b>ПК ${pc}${k?.name ? `<small class="host" title="Ім'я комп'ютера в Windows/Linux">${esc(k.name)}</small>` : ''}</b><span>${k ? (k.online ? `<span title="Кіоск запущено${k.locked ? ', заблоковано' : ''}">${k.locked ? '🔒' : '🖥'}</span> ` : '<span title="Кіоск не запущено" class="off">🖥</span> ') : ''}${on ? '🟢' : '⚪'}${helpOpen ? ' 🙋' : ''}${fin ? ' ✅' : ''}${lost ? ' ⚠️' : ''}</span></div>
+        <div class="pc-top"><b>ПК ${pc}${k?.name ? `<small class="host" title="Ім'я комп'ютера в Windows/Linux">${esc(k.name)}</small>` : ''}</b><span>${k?.online ? `<button class="pc-procs" data-procs="${k.id}" data-pcno="${pc}" title="Процеси: що запущено на цьому ПК">📋</button> ` : ''}${k ? (k.online ? `<span title="Кіоск запущено${k.locked ? ', заблоковано' : ''}">${k.locked ? '🔒' : '🖥'}</span> ` : '<span title="Кіоск не запущено" class="off">🖥</span> ') : ''}${on ? '🟢' : '⚪'}${helpOpen ? ' 🙋' : ''}${fin ? ' ✅' : ''}${lost ? ' ⚠️' : ''}</span></div>
         <div class="chips">${g.map(st => chip(st)).join('') || '<span class="muted small">вільний</span>'}</div>
         ${g.length && total ? `<div class="progress thin"><div style="width:${prog / total * 100}%"></div></div><div class="small muted">${prog}/${total}${prog < total && L.lesson.steps[prog] ? ' · ' + esc(plainText(L.lesson.steps[prog].text).slice(0, 40)) : ''}</div>` : ''}
       </div>`;
@@ -629,6 +630,7 @@ async function livePage(id) {
       ${role} ${esc(st.name.split(' ').slice(0, 2).reverse().join(' '))}${st.finished?.finished_at ? ' ✅' : ''}${st.note ? ' <span title="' + esc(st.note.text) + '">📝</span>' : ''}</span>`;
   }
   function bind() {
+    $$('.pc-procs').forEach(b => b.onclick = e => { e.stopPropagation(); processDialog(+b.dataset.procs, b.dataset.pcno); });
     $$('.chip').forEach(c => {
       c.ondragstart = e => e.dataTransfer.setData('sid', c.dataset.sid);
       c.onclick = () => studentChipDialog(+c.dataset.sid);
@@ -1203,6 +1205,7 @@ async function devicesPage() {
         <td>${d.online ? '🟢 онлайн' : '⚪ ' + (d.last_seen ? fmtDate(d.last_seen, true) : '—')}</td>
         <td>${d.kiosk_version ? esc(d.kiosk_version) : '<span class="muted">—</span>'}${d.update_state ? ` <small class="${/помилка/.test(d.update_state) ? 'warn-text' : 'muted'}">⬆ ${esc(d.update_state)}</small>` : kv && d.kiosk_version && cmpVer(d.kiosk_version, kv) < 0 ? ' <small class="warn-text">застаріла</small>' : ''}</td>
         <td class="row-actions"><button class="btn sm" data-cmd="lock" data-id="${d.id}">🔒</button><button class="btn sm" data-cmd="unlock" data-id="${d.id}">🔓</button><button class="btn sm" data-cmd="exit" data-id="${d.id}" title="Закрити кіоск">⏏</button>
+        <button class="btn sm" data-procs="${d.id}" data-pcno="${d.computer_no}" ${d.online ? '' : 'disabled'} title="Програми, запущені на цьому ПК">📋 Процеси</button>
         <button class="btn sm ghost" data-off="${d.id}" title="Код, що працює без інтернету">📴 офлайн-код</button><button class="btn sm ghost" data-deld="${d.id}">🗑</button></td></tr>`).join('') || '<tr><td colspan=6 class="muted">Ще немає. Встановіть кіоск-клієнт на ПК (див. README → «Кіоск»).</td></tr>'}
       </tbody></table></section>
     <section class="card" id="tvs"><h3>📺 Телевізори класу</h3>
@@ -1310,6 +1313,7 @@ async function devicesPage() {
   $('#exitall').onclick = async () => { if (!confirm('Закрити кіоск на всіх комп\'ютерах?')) return; await api('/devices/command', { body: { cmd: 'exit' } }); toast('Кіоски закриваються'); setTimeout(render, 1500); };
   $('#unlockall').onclick = async () => { await api('/devices/command', { body: { cmd: 'unlock' } }); toast('Розблоковано'); render(); };
   $$('[data-cmd]', main).forEach(b => b.onclick = async () => { await api('/devices/command', { body: { cmd: b.dataset.cmd, ids: [+b.dataset.id] } }); render(); });
+  $$('[data-procs]', main).forEach(b => b.onclick = () => processDialog(+b.dataset.procs, b.dataset.pcno));
   $$('[data-off]', main).forEach(b => b.onclick = async () => { const r = await api(`/devices/${b.dataset.off}/offline-code`, { body: {} }); modal(`<h3>Офлайн-код для ПК ${r.computer_no}</h3><div class="pw-big">${r.code}</div><p class="muted">Працює навіть без інтернету, один раз.</p>`); });
   $$('[data-deld]', main).forEach(b => b.onclick = async () => { if (confirm('Видалити пристрій? Кіоск треба буде зареєструвати знову.')) { await del('/devices/' + b.dataset.deld); render(); } });
   $('#tvadd').onclick = () => {
@@ -1377,6 +1381,8 @@ async function settingsPage() {
     <section class="card"><h3>Комп'ютерний клас</h3>
       <label>Кількість комп'ютерів (лише підказка — система питає щоразу, коли ви починаєте урок)<input type="number" id="pcs" min="1" max="60" value="${s.computers}"></label>
       <label>Заборонені програми (кіоск закриває їх під час уроку; по одній назві процесу в рядку; Windows — <code>chrome.exe</code>, Linux — <code>chrome</code>, <code>firefox</code>)<textarea id="ba" rows="6" class="mono">${esc(s.blocked_apps.join('\n'))}</textarea></label>
+      <div class="row wrap"><input id="fa-name" placeholder="Назва гри чи програми, напр. Roblox або телеграм"><button class="btn" id="fa-find" type="button">🔎 Знайти й заборонити</button></div>
+      <p class="hint">Сервер сам знайде в інтернеті назву файлу .exe і сайти програми, а ви підтвердите, що заборонити.</p>
       <label>🧰 Програми для практичних робіт — кнопки в кіоску учня (показуються лише встановлені на ПК).
         <small class="muted">Формат рядка: <code>іконка Назва | команда Windows; запасна | команда Linux</code>. Команда — назва .exe або повний шлях, далі параметри. Очистіть поле й збережіть — повернеться стандартний список.</small>
         <textarea id="apps" rows="8" class="mono">${esc(s.apps_text)}</textarea></label>
@@ -1391,6 +1397,7 @@ async function settingsPage() {
       <label class="switch"><input type="checkbox" id="uos" ${s.unlock_on_start ? 'checked' : ''}> Розблоковувати кіоски, коли я натискаю «▶ Почати урок»</label><br><br>
       <label class="switch"><input type="checkbox" id="cke" ${s.close_kiosk_on_end ? 'checked' : ''}> Після «🏁 Завершити урок»: кіоск з автозапуску (обліковий запис учня) <b>блокується</b>, запущений вручну через Veyon — <b>закривається</b></label><br><br>
       <button class="btn primary" id="sv">Зберегти</button></section>
+    <section class="card" id="guard"><h3>🛡 Оновлюваний список небажаних сайтів</h3><p class="muted">Завантаження…</p></section>
     <section class="card"><h3>Номер цього комп'ютера (для входу з браузера без кіоску)</h3>
       <p class="muted">Відкрийте цю сторінку на кожному учнівському ПК один раз і вкажіть номер. Тоді система знатиме, хто за яким комп'ютером.</p>
       <div class="row"><input id="pcno" type="number" placeholder="напр. 5" value="${esc(localStorage.getItem('pcNo') || '')}"><button class="btn" id="svpc">Зберегти для цього браузера</button><button class="btn ghost" id="clpc">Це не класний ПК</button></div></section>
@@ -1399,6 +1406,14 @@ async function settingsPage() {
     <section class="card"><h3>Пароль вчителя</h3>
       <div class="row wrap"><input type="password" id="op" placeholder="Старий пароль"><input type="password" id="np" placeholder="Новий пароль"><button class="btn" id="cp">Змінити</button></div></section>`, '#/settings');
   $('#sv').onclick = async () => { await put('/settings', { computers: +$('#pcs').value, blocked_apps: $('#ba').value.split('\n'), unlock_ttl: +$('#ttl').value, close_kiosk_on_end: $('#cke').checked, unlock_on_start: $('#uos').checked, apps_text: $('#apps').value, ai_services_text: $('#aisvc').value, sites_text: $('#sites').value }); toast('Збережено'); };
+  guardCard($('#guard'));
+  // Додане одразу збережено на сервері — дописуємо і в поля, щоб «Зберегти» його не стерло
+  const findApp = () => findAppDialog($('#fa-name').value.trim(), x => {
+    const put1 = (el, l) => { if (l.length) { el.value = el.value.trimEnd() + '\n' + l.join('\n'); el.scrollTop = el.scrollHeight; } };
+    put1($('#ba'), x.apps); put1($('#sites'), x.sites); $('#fa-name').value = ''; guardCard($('#guard'));
+  });
+  $('#fa-find').onclick = findApp;
+  $('#fa-name').onkeydown = e => { if (e.key === 'Enter') findApp(); };
   $('#site-addb').onclick = () => {
     const v = $('#site-add').value.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
     if (!/^[a-z0-9.-]+\.[a-z0-9-]+(\/.*)?$/.test(v)) return toast('Вкажіть адресу сайту, напр. example.com', 'err');

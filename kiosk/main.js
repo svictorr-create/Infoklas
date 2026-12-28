@@ -65,16 +65,20 @@ let labMode = 'none';    // режим уроку від сервера
 let allowQuit = false;
 let blockedApps = [];
 let serverApps = [];   // програми для практичних робіт (з налаштувань вчителя)
-let blockedSites = [];  // заборонені сайти (ігри тощо) з налаштувань вчителя: "roblox.com", "yandex.ru/games"
+let siteSet = new Set(), sitePaths = [];
+// Список може мати тисячі адрес: домени шукаємо в Set, розділи сайтів ("yandex.ru/games") — перебором
+function setSites(list) { siteSet = new Set(list.filter(s => !s.includes('/'))); sitePaths = list.filter(s => s.includes('/')); }
+// заборонені сайти (ігри тощо) з налаштувань вчителя: "roblox.com", "yandex.ru/games"
 const isBlockedUrl = u => {
-  if (!blockedSites.length || !/^https?:/i.test(u)) return false;
+  if (!/^https?:/i.test(u) || onServer(u)) return false;
   try {
     const x = new URL(u), h = x.hostname.toLowerCase().replace(/^www\./, ''), hp = h + x.pathname.toLowerCase();
-    return blockedSites.some(s => s.includes('/') ? (hp === s || hp.startsWith(s + '/')) : (h === s || h.endsWith('.' + s)));
+    const p = h.split('.');
+    return p.some((x, i) => siteSet.has(p.slice(i).join('.'))) || sitePaths.some(s => hp === s || hp.startsWith(s + '/'));
   } catch { return false; }
 };
 const BLOCKED_PAGE = 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center;background:#fff7f7">
-  <div><div style="font-size:72px">🚫🎮</div><h1>Цей сайт заблоковано</h1><p style="font-size:20px">Ігрові сайти під час навчання недоступні.<br>Закрий це вікно і повертайся до роботи.</p></div>`);
+  <div><div style="font-size:72px">🚫</div><h1>Цей сайт заблоковано</h1><p style="font-size:20px">Він у списку заборонених для навчання.<br>Закрий це вікно і повертайся до роботи.</p></div>`);
 let socket = null;
 
 // ---------- HOTP для офлайн-розблокування ----------
@@ -175,7 +179,7 @@ function connect() {
     socket.emit('device:locked', locked);
     try {
       const r = await fetch(`${cfg.server}/api/device/state?key=${cfg.key}`).then(r => r.json());
-      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; blockedSites = r.blocked_sites || []; closeBlockedWindows();
+      blockedApps = r.blocked_apps || []; serverApps = r.apps || []; labMode = r.mode || 'none'; setSites(r.blocked_sites || []); closeBlockedWindows();
       if (!locked) applyLayout(layout);
     } catch {}
   });
@@ -186,7 +190,10 @@ function connect() {
     if (info?.reason === 'lesson-end' && FROM_LOGIN) { showLock(); return; }
     allowQuit = true; app.quit();
   });
-  socket.on('policy', p => { blockedApps = p.blocked_apps || []; if (p.apps) serverApps = p.apps; if (p.blocked_sites) { blockedSites = p.blocked_sites; closeBlockedWindows(); } });
+  socket.on('policy', p => { blockedApps = p.blocked_apps || []; if (p.apps) serverApps = p.apps; if (p.blocked_sites) { setSites(p.blocked_sites); closeBlockedWindows(); } });
+  // Диспетчер завдань вчителя: список процесів сеансу учня і завершення вибраного
+  socket.on('device:procs', (o, cb) => { if (typeof cb === 'function') platform.details(procs => cb({ procs })); });
+  socket.on('device:proc-kill', (o, cb) => { if (typeof cb === 'function') platform.killByTeacher(o || {}, cb); });
   socket.on('lab:mode', m => {
     labMode = m.mode || 'none';
     if (locked) return;

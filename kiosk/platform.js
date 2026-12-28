@@ -41,6 +41,62 @@ function processes(cb) {
   cb([]);
 }
 
+// ---------- Диспетчер завдань для вчителя ----------
+// Без цих процесів ПК, кіоск або Veyon перестануть працювати — вчитель їх бачить, але завершити не може
+const SYSTEM = /^(system|registry|idle|memory compression|csrss|winlogon|wininit|services|lsass|smss|svchost|dwm|explorer|fontdrvhost|sihost|taskhostw|ctfmon|conhost|runtimebroker|searchhost|searchapp|startmenuexperiencehost|shellexperiencehost|textinputhost|applicationframehost|dllhost|securityhealthsystray|veyon.*|systemd.*|\(sd-pam\)|dbus-.*|x?init|xorg|xvfb|xwayland|cinnamon.*|csd-.*|xfce4-.*|xfwm4|xfdesktop|mate-.*|marco|nemo-desktop|lightdm|gnome-keyring.*|gvfs.*|pipewire.*|wireplumber|pulseaudio|at-spi.*)$/i;
+const bare = n => String(n || '').trim().toLowerCase().replace(/\.exe$/, '');
+const isSelf = p => p.pid === process.pid || bare(p.name).slice(0, 15) === bare(path.basename(process.execPath)).slice(0, 15);
+let lastCpu = { at: 0, by: new Map() };
+// Навантаження процесора між двома оновленнями списку, % від усього процесора
+function withCpu(list) {
+  const now = Date.now(), dt = (now - lastCpu.at) / 1000, by = new Map(), cores = os.cpus().length || 1;
+  for (const p of list) {
+    const old = lastCpu.by.get(p.pid + p.name);
+    p.cpu = p.sec != null && old != null && dt > 0.5 && dt < 120 ? Math.max(0, Math.round((p.sec - old) / dt / cores * 1000) / 10) : null;
+    if (p.sec != null) by.set(p.pid + p.name, p.sec);
+  }
+  if (dt > 0.5) lastCpu = { at: now, by };
+  return list;
+}
+function parsePsJson(out) {
+  const j = JSON.parse(out.replace(/^\uFEFF/, '').trim());
+  return (Array.isArray(j) ? j : [j]).map(p => ({ pid: p.Id, name: p.ProcessName + '.exe', title: p.MainWindowTitle || '', desc: p.Description || '', mem: Math.round((p.WorkingSet64 || 0) / 1048576), sec: p.CPU ?? null }));
+}
+function parsePsFull(out) {
+  return out.split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(l)).filter(Boolean).map(m => ({ pid: +m[1], name: m[4].trim(), title: '', desc: '', mem: Math.round(m[3] / 1024), sec: +m[2] }));
+}
+// Лише процеси сеансу учня. PowerShell дає заголовки вікон; якщо він заборонений — простий tasklist
+const PS_LIST = "try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}; $s = (Get-Process -Id $PID).SessionId; Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $s -and $_.Id -ne $PID } | Select-Object Id, ProcessName, MainWindowTitle, Description, WorkingSet64, CPU | ConvertTo-Json -Compress";
+function details(cb) {
+  const done = list => cb(withCpu(list.filter(p => !isSelf(p))).map(({ sec, ...p }) => ({ ...p, system: SYSTEM.test(bare(p.name)) })));
+  const opt = { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 12000 };
+  if (isWin) {
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return execFile(ps, ['-NoProfile', '-NonInteractive', '-Command', PS_LIST], opt, (e, out) => {
+      try { const l = parsePsJson(out); if (l.length > 1) return done(l); } catch { /* далі — tasklist */ }
+      processes(list => done(list.map(p => ({ ...p, title: '', desc: '', mem: null, sec: null }))));
+    });
+  }
+  if (!isLinux) return cb([]);
+  execFile('ps', ['-u', String(os.userInfo().uid), '-o', 'pid=,cputimes=,rss=,comm='], opt, (e, out) => {
+    const list = e ? [] : parsePsFull(out);
+    execFile('wmctrl', ['-lp'], { timeout: 3000 }, (e2, w) => {   // заголовки вікон — якщо wmctrl встановлено
+      if (!e2) for (const l of w.split('\n')) { const m = /^\S+\s+-?\d+\s+(\d+)\s+\S+\s+(.*)$/.exec(l), p = m && list.find(x => x.pid === +m[1]); if (p) p.title = m[2]; }
+      done(list);
+    });
+  });
+}
+/** Завершити процес на прохання вчителя: лише якщо під цим номером досі та сама програма */
+function killByTeacher({ pid, name } = {}, cb) {
+  processes(list => {
+    const p = list.find(x => x.pid === +pid);
+    if (!p || normName(p.name) !== normName(name)) return cb({ error: 'Цей процес уже завершено. Оновіть список.' });
+    if (isSelf(p) || SYSTEM.test(bare(p.name))) return cb({ error: `«${p.name}» потрібен для роботи ПК — завершувати його не можна` });
+    if (isWin) return execFile('taskkill', ['/f', '/t', '/pid', String(p.pid)], { windowsHide: true }, () => processes(l => cb(l.some(x => x.pid === p.pid && x.name === p.name) ? { error: `Windows не дозволила завершити «${p.name}» (процес іншого користувача або адміністратора)` } : { ok: true })));
+    try { process.kill(p.pid, 'SIGKILL'); cb({ ok: true }); } catch (e) { cb({ error: `Не вдалося завершити «${p.name}»: ${e.code || e.message}` }); }
+  });
+}
+
 function kill(p) {
   if (isWin) return execFile('taskkill', ['/f', '/pid', String(p.pid)], { windowsHide: true }, () => {});
   try { process.kill(p.pid, 'SIGKILL'); } catch {}
@@ -180,4 +236,4 @@ function launchApp(app, extraArgs = []) {
   return true;
 }
 
-module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, kill, findBlocked, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, resolveApp, launchApp };
+module.exports = { isWin, isLinux, normName, parsePs, parseTasklist, processes, details, killByTeacher, parsePsJson, parsePsFull, kill, findBlocked, setAutostart, disableShortcuts, restoreShortcuts, desktop, splitCommand, resolveApp, launchApp };

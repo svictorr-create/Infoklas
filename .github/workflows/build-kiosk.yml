@@ -32,6 +32,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
+      - name: Перевірка диспетчера завдань на цій ОС
+        run: node test/procs.js
       - run: ${{ matrix.cmd }}
       - uses: actions/upload-artifact@v4
         with:

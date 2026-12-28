@@ -12,6 +12,7 @@ const U = require('./util');
 const Sec = require('./security');
 const Backup = require('./backup');
 const Cleanup = require('./cleanup');
+const Guard = require('./guard');
 const { autoSeat } = require('./seating');
 const { makeZip, safeName } = require('./zip');
 const Names = require('./names');
@@ -22,7 +23,8 @@ const aiServices = () => AI.parseServices(setting('ai_services_text', AI.DEFAULT
 // Правило ШІ для заняття: змінене вчителем під час уроку, інакше — з налаштувань уроку
 const aiPolicyOf = s => AI.norm(s?.ai_policy || (s?.lesson_id ? get('SELECT ai_policy FROM lessons WHERE id=?', s.lesson_id)?.ai_policy : null));
 const Sites = require('./sites');
-const blockedSites = () => Sites.parseSites(setting('blocked_sites_text', Sites.DEFAULT_SITES_TEXT));
+const ownSites = () => Sites.parseSites(setting('blocked_sites_text', Sites.DEFAULT_SITES_TEXT));   // список вчителя
+const blockedSites = () => [...new Set([...ownSites(), ...Guard.added()])];                             // + додане з оновлюваних списків
 
 U.setSecret(setting('secret'));
 const PORT = process.env.PORT || 3000;
@@ -829,7 +831,7 @@ app.get('/api/sessions/:id/live', auth, teacher, h(req => {
   const finishes = all(`SELECT sb.*, u.name FROM submissions sb JOIN users u ON u.id=sb.student_id WHERE sb.session_id=? AND sb.kind='finish' ORDER BY sb.id DESC`, s.id);
   for (const f of finishes) f.files = all('SELECT id, name, size FROM student_files WHERE submission_id=?', f.id);
   const links = all('SELECT * FROM session_links WHERE session_id=? ORDER BY id DESC', s.id);
-  const kiosks = Object.fromEntries(all('SELECT id, computer_no, locked, name FROM devices').map(d => [d.computer_no, { online: deviceSockets.has(d.id), locked: !!d.locked, name: d.name }]));
+  const kiosks = Object.fromEntries(all('SELECT id, computer_no, locked, name FROM devices').map(d => [d.computer_no, { id: d.id, online: deviceSockets.has(d.id), locked: !!d.locked, name: d.name }]));
   s.ai = aiPolicyOf(s);
   return { session: s, lesson, students, help, finishes, links, kiosks, tvs: get('SELECT COUNT(*) n FROM tvs').n, tvs_online: tvSockets.size, ai_levels: AI.LEVELS, closeKiosk: setting('close_kiosk_on_end', true), computers: s.computers || setting('computers', 10) };
 }));
@@ -1410,10 +1412,68 @@ app.put('/api/settings', auth, teacher, h(req => {
   if (Array.isArray(b.blocked_apps)) setSetting('blocked_apps', b.blocked_apps.map(s => s.trim().toLowerCase()).filter(Boolean));
   if (typeof b.ai_services_text === 'string') setSetting('ai_services_text', b.ai_services_text.trim() || AI.DEFAULT_SERVICES_TEXT);
   if (typeof b.sites_text === 'string') setSetting('blocked_sites_text', b.sites_text.trim() || Sites.DEFAULT_SITES_TEXT);
-  if (Array.isArray(b.blocked_apps) || typeof b.apps_text === 'string' || typeof b.sites_text === 'string') io.to('devices').emit('policy', { blocked_apps: setting('blocked_apps'), apps: appsList(), blocked_sites: blockedSites() });
+  if (Array.isArray(b.blocked_apps) || typeof b.apps_text === 'string' || typeof b.sites_text === 'string') sendPolicy();
   if (b.close_kiosk_on_end != null) setSetting('close_kiosk_on_end', !!b.close_kiosk_on_end);
   if (b.unlock_on_start != null) setSetting('unlock_on_start', !!b.unlock_on_start);
   if (b.unlock_ttl != null) setSetting('unlock_ttl', Math.max(1, parseInt(b.unlock_ttl, 10) || 15));
+  return { ok: true };
+}));
+
+const sendPolicy = () => io.to('devices').emit('policy', { blocked_apps: setting('blocked_apps', []), apps: appsList(), blocked_sites: blockedSites() });
+
+// ---- Оновлюваний список небажаних сайтів і пошук програми за назвою (guard.js) ----
+const guardInfo = () => ({ cats: Guard.summary(), own: ownSites().length, checked_at: setting('guard_checked', null), auto: setting('guard_auto', true) });
+app.get('/api/guard', auth, teacher, h(guardInfo));
+app.put('/api/guard', auth, teacher, h(req => { setSetting('guard_auto', !!req.body.auto); return guardInfo(); }));
+app.post('/api/guard/check', auth, teacher, ha(async req => { const r = await Guard.check(ownSites(), !!req.body.all); setSetting('guard_checked', new Date().toISOString()); return r; }));
+app.post('/api/guard/decide', auth, teacher, h(req => {
+  const { at, add, except } = req.body, n = Guard.decide(at, Array.isArray(add) ? add : [], Array.isArray(except) ? except : []);
+  sendPolicy(); return { added: n, ...guardInfo() };
+}));
+app.delete('/api/guard/cat/:id', auth, teacher, h(req => { Guard.dropCat(req.params.id); sendPolicy(); return guardInfo(); }));
+app.get('/api/guard/site', auth, teacher, h(req => Guard.test(req.query.u, ownSites())));
+app.post('/api/guard/allow', auth, teacher, h(req => { Guard.allow(String(req.body.site || '')); sendPolicy(); return { ok: true }; }));
+app.get('/api/guard/find-app', auth, teacher, ha(req => Guard.findApp(req.query.q)));
+// Додати знайдені програми й сайти до списків вчителя
+app.post('/api/guard/block', auth, teacher, h(req => {
+  const list = x => (Array.isArray(x) ? x : []).slice(0, 200).map(s => String(s).trim().toLowerCase()).filter(Boolean);
+  const cur = setting('blocked_apps', []), apps = [...new Set(list(req.body.apps))].filter(a => a.length < 80 && !cur.includes(a));
+  const no = apps.find(a => !Guard.canBlock(a)); if (no) bad(`«${no}» — системна або навчальна програма, блокувати її не можна`);
+  const own = ownSites(), sites = Sites.parseSites(list(req.body.sites).join('\n')).filter(s => !Guard.test(s, own).blocked);   // уже заблоковане вдруге не дописуємо
+  if (apps.length) setSetting('blocked_apps', [...cur, ...apps]);
+  if (sites.length) setSetting('blocked_sites_text', setting('blocked_sites_text', Sites.DEFAULT_SITES_TEXT).trimEnd() + `\n# ${String(req.body.title || 'Додано вчителем').replace(/\s+/g, ' ').slice(0, 60)}\n` + sites.join('\n'));
+  if (apps.length || sites.length) sendPolicy();
+  return { apps, sites };
+}));
+// Раз на тиждень сервер сам перевіряє списки й питає вчителя (нічого не додає без відповіді)
+async function guardWeekly() {
+  if (!setting('guard_auto', true) || Date.now() - new Date(setting('guard_checked', 0) || 0) < 7 * 86400000 || lessonNow()) return;
+  try {
+    const r = await Guard.check(ownSites()); setSetting('guard_checked', new Date().toISOString());
+    if (r.total) notifyTeachers(`🛡 Знайдено нових потенційно небезпечних сайтів: ${r.total} (${r.cats.filter(c => c.count).map(c => `${c.icon} ${c.count}`).join(', ')}). Додати їх до заборонених? → ⚙️ Налаштування`, '#/settings');
+  } catch (e) { console.error('Перевірка списків сайтів:', e.message); }
+}
+setTimeout(guardWeekly, 3 * 60000).unref(); setInterval(guardWeekly, 3600000).unref();
+
+// ---- Віддалений диспетчер завдань: процеси на ПК учня (кіоск 1.7.0+) ----
+async function askKiosk(id, ev, data) {
+  const d = get('SELECT * FROM devices WHERE id=?', id); if (!d) bad('Пристрій не знайдено');
+  const sock = io.sockets.sockets.get(deviceSockets.get(d.id)); if (!sock) bad(`ПК ${d.computer_no}: кіоск не запущено`);
+  if (cmpVer(d.kiosk_version, '1.7.0') < 0) bad(`ПК ${d.computer_no}: потрібен кіоск 1.7.0 або новіший (зараз ${d.kiosk_version || 'старіший'}). Оновіть його на сторінці «Комп'ютери».`);
+  let r; try { r = await sock.timeout(20000).emitWithAck(ev, data); } catch { bad(`ПК ${d.computer_no} не відповів. Спробуйте ще раз.`); }
+  if (r?.error) bad(String(r.error).slice(0, 300));
+  return { d, r };
+}
+app.get('/api/devices/:id/processes', auth, teacher, ha(async req => {
+  const { d, r } = await askKiosk(+req.params.id, 'device:procs', {});
+  const str = (x, n) => String(x ?? '').slice(0, n), num = x => (Number.isFinite(+x) && x !== null ? +x : null), blocked = new Set(setting('blocked_apps', []).map(a => a.replace(/\.exe$/, '')));
+  return { computer_no: d.computer_no, name: d.name, procs: (Array.isArray(r?.procs) ? r.procs : []).slice(0, 600).map(p => {
+    const name = str(p.name, 120);
+    return { pid: +p.pid || 0, name, title: str(p.title, 200), desc: str(p.desc, 120), mem: num(p.mem), cpu: num(p.cpu), system: !!p.system, blocked: blocked.has(name.toLowerCase().replace(/\.exe$/, '')), can_block: Guard.canBlock(name) };
+  }) };
+}));
+app.post('/api/devices/:id/processes/kill', auth, teacher, ha(async req => {
+  await askKiosk(+req.params.id, 'device:proc-kill', { pid: +req.body.pid, name: String(req.body.name || '') });
   return { ok: true };
 }));
 
